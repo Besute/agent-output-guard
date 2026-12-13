@@ -153,8 +153,7 @@ def main():
     r = c.post(f"{BASE}/chat/sessions", headers=H_A, json={"channel": "web"})
     assert r.status_code == 201, f"session start failed: {r.status_code} {r.text[:300]}"
     session_id = r.json()["id"]
-    hermes_sid = r.json()["hermes_session_id"]
-    log(f"session created in {time.time()-t0:.1f}s (hermes={hermes_sid})")
+    log(f"session created in {time.time()-t0:.1f}s")
     t0 = time.time()
     r = c.post(f"{BASE}/chat/sessions/{session_id}/messages", headers=H_A,
                json={"content": "Расшифруй МАИ по-русски."})

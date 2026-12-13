@@ -5,8 +5,11 @@ from types import SimpleNamespace
 import pytest
 from acp.schema import (
     AgentMessageChunk,
+    AgentThoughtChunk,
     LoadSessionResponse,
     TextContentBlock,
+    ToolCallProgress,
+    ToolCallStart,
     UserMessageChunk,
 )
 
@@ -175,6 +178,56 @@ def test_prompt_appends_turn_to_history(monkeypatch):
             {"role": "assistant", "content": "ok done"},
         ]
         await manager.close_all()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("replaying", [False, True], ids=["live", "replay"])
+def test_callbacks_do_not_collect_tool_events_or_agent_thoughts(replaying):
+    callbacks = hermes_client.HermesCallbacks()
+    callbacks.replaying = replaying
+
+    async def scenario():
+        await callbacks.session_update(
+            "sid",
+            ToolCallStart(
+                session_update="tool_call",
+                tool_call_id="tool-1",
+                title="Synthetic fixture",
+                raw_input={"note": "SYNTHETIC_PRIVATE_TOOL_INPUT"},
+                raw_output="SYNTHETIC_PRIVATE_TOOL_RESULT",
+                status="completed",
+            ),
+        )
+        await callbacks.session_update(
+            "sid",
+            ToolCallProgress(
+                session_update="tool_call_update",
+                tool_call_id="tool-1",
+                raw_output="SYNTHETIC_PRIVATE_TOOL_RESULT",
+                status="completed",
+            ),
+        )
+        await callbacks.session_update(
+            "sid",
+            AgentThoughtChunk(
+                session_update="agent_thought_chunk",
+                content=TextContentBlock(type="text", text="SYNTHETIC_PRIVATE_THOUGHT"),
+            ),
+        )
+        await callbacks.session_update(
+            "sid",
+            AgentMessageChunk(
+                session_update="agent_message_chunk",
+                content=TextContentBlock(type="text", text="Обычный публичный ответ."),
+            ),
+        )
+        if replaying:
+            assert callbacks.messages == []
+            assert callbacks.replay == [{"role": "assistant", "content": "Обычный публичный ответ."}]
+        else:
+            assert callbacks.messages == ["Обычный публичный ответ."]
+            assert callbacks.replay == []
 
     asyncio.run(scenario())
 

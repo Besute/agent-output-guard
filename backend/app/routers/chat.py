@@ -8,17 +8,20 @@ back through the ACP ``session/load`` replay.
 
 import base64
 import binascii
+from datetime import datetime
+from typing import Literal
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from uuid import UUID
 
 from app.config import get_settings
 from app.db import get_db
 from app.hermes_client import HermesUnavailableError, hermes_manager, with_image_instruction
 from app.models import AgentSession
+from app.output_guard import PUBLIC_AGENT_UNAVAILABLE, protect_history, protect_output
 
 router = APIRouter(prefix="/chat", tags=["chat"])
 
@@ -40,6 +43,18 @@ class MessageCreate(BaseModel):
     image: ImagePayload | None = None
 
 
+class PublicSession(BaseModel):
+    id: UUID
+    source: Literal["web", "telegram"]
+    created_at: datetime
+    updated_at: datetime
+
+
+class PublicMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str
+
+
 def _session_or_404(db: Session, session_id: UUID) -> AgentSession:
     session = db.get(AgentSession, session_id)
     if session is None:
@@ -51,13 +66,12 @@ def _session_dict(session: AgentSession) -> dict[str, object]:
     return {
         "id": str(session.id),
         "source": session.source,
-        "hermes_session_id": session.hermes_session_id,
         "created_at": session.created_at,
         "updated_at": session.updated_at,
     }
 
 
-@router.post("/sessions", status_code=status.HTTP_201_CREATED)
+@router.post("/sessions", status_code=status.HTTP_201_CREATED, response_model=PublicSession)
 async def create_session(
     payload: SessionCreate, db: Session = Depends(get_db)
 ) -> dict[str, object]:
@@ -80,38 +94,40 @@ async def create_session(
     except HermesUnavailableError as exc:
         db.delete(session)
         db.commit()
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        raise HTTPException(status_code=503, detail=PUBLIC_AGENT_UNAVAILABLE) from exc
     db.commit()
     return _session_dict(session)
 
 
-@router.get("/sessions/{session_id}")
+@router.get("/sessions/{session_id}", response_model=PublicSession)
 def get_session(session_id: UUID, db: Session = Depends(get_db)) -> dict[str, object]:
     return _session_dict(_session_or_404(db, session_id))
 
 
-@router.get("/sessions/{session_id}/messages")
+@router.get("/sessions/{session_id}/messages", response_model=list[PublicMessage])
 async def list_messages(
     session_id: UUID, db: Session = Depends(get_db)
-) -> list[dict[str, object]]:
+) -> list[dict[str, str]]:
     session = _session_or_404(db, session_id)
     if not session.hermes_session_id:
         return []
     try:
-        return await hermes_manager.history(str(session.id), session.hermes_session_id)
+        history = await hermes_manager.history(str(session.id), session.hermes_session_id)
     except HermesUnavailableError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        raise HTTPException(status_code=503, detail=PUBLIC_AGENT_UNAVAILABLE) from exc
+    return protect_history(history, session_ids=(session.hermes_session_id,))
 
 
-@router.post("/sessions/{session_id}/messages")
+@router.post("/sessions/{session_id}/messages", response_model=PublicMessage)
 async def send_message(
     session_id: UUID,
     payload: MessageCreate,
     db: Session = Depends(get_db),
 ) -> dict[str, str]:
     session = _session_or_404(db, session_id)
-    if not session.hermes_session_id:
-        raise HTTPException(status_code=409, detail="Hermes session is not initialized")
+    previous_hermes_session_id = session.hermes_session_id
+    if not previous_hermes_session_id:
+        raise HTTPException(status_code=409, detail="Сессия ещё не готова. Попробуйте позже.")
 
     content_blocks = None
     prompt_text = payload.content
@@ -130,20 +146,25 @@ async def send_message(
     try:
         response, used_hermes_session_id = await hermes_manager.prompt(
             str(session.id),
-            session.hermes_session_id,
+            previous_hermes_session_id,
             prompt_text,
             content_blocks=content_blocks,
         )
     except HermesUnavailableError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-    if used_hermes_session_id and used_hermes_session_id != session.hermes_session_id:
+        raise HTTPException(status_code=503, detail=PUBLIC_AGENT_UNAVAILABLE) from exc
+    if used_hermes_session_id and used_hermes_session_id != previous_hermes_session_id:
         # Stale session after a restart: the manager fell back to a fresh
         # Hermes session — persist it for the next message.
         session.hermes_session_id = used_hermes_session_id
     db.commit()
     if not response:
-        raise HTTPException(status_code=502, detail="Hermes returned an empty response")
-    return {"role": "assistant", "content": response}
+        raise HTTPException(status_code=502, detail="Не удалось получить ответ. Попробуйте позже.")
+    return {
+        "role": "assistant",
+        "content": protect_output(
+            response, session_ids=(previous_hermes_session_id, used_hermes_session_id)
+        ),
+    }
 
 
 @router.delete("/sessions/{session_id}", status_code=status.HTTP_204_NO_CONTENT)

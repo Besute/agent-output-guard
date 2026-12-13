@@ -157,7 +157,66 @@ def test_photo_goes_to_hermes_with_image_blocks(client, monkeypatch):
     assert text.startswith(IMAGE_INLINE_INSTRUCTION)
     assert content_blocks is not None
     assert content_blocks["mime_type"] == "image/png"
-    assert base64.b64decode(content_blocks["data"]) == b"\x89PNG\r\n\x1a\nfake-png"
+    assert base64.b64decode(content_blocks["data"]) == fake.file_content
+
+
+def test_telegram_filters_assembled_reply_before_sending_any_part(client, monkeypatch):
+    import asyncio
+
+    _mock_hermes(monkeypatch, hermes_session_id="fixture-internal-session")
+    fake = FakeBotAPI()
+    _install_fake_bot(monkeypatch, fake)
+
+    async def prompt(public_id, private_id, text, content_blocks=None):
+        return f"{'а' * 3998} {private_id} {'б' * 4100}", private_id
+
+    monkeypatch.setattr(hermes_manager, "prompt", prompt)
+    asyncio.run(tg_module.telegram_service._handle_update("token", _update(1, 42, "Вопрос")))
+
+    assert fake.sent == [
+        "Не могу показать этот ответ: он содержит служебные сведения. "
+        "Уточните вопрос о поступлении в МАИ."
+    ]
+
+
+def test_telegram_long_public_reply_is_delivered_unchanged(client, monkeypatch):
+    import asyncio
+
+    _mock_hermes(monkeypatch)
+    fake = FakeBotAPI()
+    _install_fake_bot(monkeypatch, fake)
+    reply = "Подробности о поступлении: https://priem.mai.ru/. " * 120
+
+    async def prompt(public_id, private_id, text, content_blocks=None):
+        return reply, private_id
+
+    monkeypatch.setattr(hermes_manager, "prompt", prompt)
+    asyncio.run(tg_module.telegram_service._handle_update("token", _update(1, 42, "Вопрос")))
+
+    assert len(fake.sent) > 1
+    assert all(len(part) <= 4000 for part in fake.sent)
+    assert "".join(fake.sent) == reply
+
+
+@pytest.mark.parametrize("operation,text", [("prompt", "Вопрос"), ("reset_session", "/new")])
+def test_telegram_reports_agent_unavailability_without_internal_details(
+    client, monkeypatch, operation, text
+):
+    import asyncio
+
+    from app.hermes_client import HermesUnavailableError
+
+    _mock_hermes(monkeypatch)
+    fake = FakeBotAPI()
+    _install_fake_bot(monkeypatch, fake)
+
+    async def unavailable(*args, **kwargs):
+        raise HermesUnavailableError("synthetic internal diagnostic")
+
+    monkeypatch.setattr(hermes_manager, operation, unavailable)
+    asyncio.run(tg_module.telegram_service._handle_update("token", _update(1, 42, text)))
+
+    assert fake.sent == ["Агент временно недоступен. Попробуйте позже."]
 
 
 def test_two_chats_get_separate_sessions(client, monkeypatch):
