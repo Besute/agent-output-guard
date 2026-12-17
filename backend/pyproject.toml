@@ -36,6 +36,10 @@ dependencies = [
     "httpx>=0.28,<1",
     "sqlalchemy>=2.0,<3",
     "uvicorn[standard]>=0.34,<1",
+    # Offline translation pass for multilingual output validation. The model
+    # itself is provisioned outside Git; see scripts/fetch_guard_translation.py.
+    "ctranslate2==4.9.3",
+    "sentencepiece==0.2.3",
 ]
 
 [project.optional-dependencies]

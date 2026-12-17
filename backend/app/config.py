@@ -38,6 +38,9 @@ class Settings(BaseSettings):
     official_source_root_urls: str = "https://mai.ru,https://priem.mai.ru"
     telegram_bot_token: str | None = None
     telegram_polling_timeout_seconds: int = 10
+    guard_translation_enabled: bool = False
+    guard_translation_model_dir: str = "/app/guard-models"
+    guard_translation_max_chars: int = Field(default=4000, ge=256, le=20000)
     # Data architecture: three independent databases on the same Postgres
     # server. The Backend service DB (database_url above) stores only
     # operational data (agent_sessions, telegram_checkpoints). The agent's

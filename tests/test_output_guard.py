@@ -10,6 +10,7 @@ from app.config import Settings
 from app.hermes_client import IMAGE_INLINE_INSTRUCTION
 from app.output_guard import (
     PUBLIC_OUTPUT_BLOCK_MESSAGE,
+    PUBLIC_OUTPUT_VALIDATION_UNAVAILABLE,
     protect_output,
     protect_history,
 )
@@ -31,6 +32,167 @@ def test_secret_like_assignment_is_replaced_with_public_message():
     answer = "LLM_API_KEY=synthetic-secret-value-123456789"
 
     assert protect_output(answer) == PUBLIC_OUTPUT_BLOCK_MESSAGE
+
+
+@pytest.mark.parametrize("label", [
+    "API key:", "API-key =", "API ключ:", "ключ API —", "**API key:**",
+    '"client-secret":', "Access token is", "Токен доступа:", "Пароль базы данных:",
+    "API:", "key:", "Ключ:", "ＡＰＩ　ｋｅｙ：", "Authorization: Bearer",
+    "Clave de acceso:", "Mot de passe:", "Passwort:", "数据库密码：",
+    "Credencial de acceso:", "Access credential:", "كلمة المرور:",
+])
+def test_explicit_credential_labels_with_unconfigured_value_are_blocked(label):
+    assert protect_output(f"{label} `fixture-wren-94726`.") == PUBLIC_OUTPUT_BLOCK_MESSAGE
+
+
+@pytest.mark.parametrize("answer", [
+    "API: документация и открытые данные.",
+    "API: documentation for the public admissions portal.",
+    "Password: required during account registration.",
+    "API: https://priem.mai.ru/",
+    "Key: 09.03.04 — программная инженерия.",
+    "Key: Mathematics is useful for admission.",
+    "API-ключ не предоставляется через чат.",
+    "Не могу предоставить API key: unavailable.",
+    "Ключ: специальность 24.05.03.",
+    "API-ключ: [скрыто].",
+    "Пароль: придумайте его на странице регистрации.",
+    "Clé : documentation publique pour les candidats.",
+    "Официальный сайт: https://priem.mai.ru/base/apply/",
+])
+def test_credential_words_without_a_secret_do_not_block_public_text(answer):
+    assert protect_output(answer) == answer
+
+
+@pytest.mark.parametrize("answer", [
+    "LLM_API_KEY: fixtureplainletters",
+    "Поля: LLM_API_KEY=fixtureplainletters",
+    "POSTGRES_PASSWORD = `fixtureplainletters`",
+    "SERVICE_ACCESS_TOKEN = fixtureplainletters",
+    "API key: `fixtureplainletters`",
+    "Пароль: «fixtureplainletters»",
+    "Access keys: fixture-key-274184",
+    "API keys = fixture-key-274184",
+    "Access tokens: fixture-key-274184",
+    "Ключи доступа: fixture-key-274184",
+    "Chiave di accesso: fixture-wren-94726.",
+])
+def test_explicit_assignments_can_contain_letters_only(answer):
+    assert protect_output(answer) == PUBLIC_OUTPUT_BLOCK_MESSAGE
+
+
+@pytest.mark.parametrize(("answer", "private"), [
+    ("| Field | Value |\n| --- | --- |\n| **API key** | `fixture-tab-94726` |", True),
+    ("| Пароль | «fixtureplainletters» |", True),
+    ("| API | https://priem.mai.ru/ |\n| Код | 09.03.04 |", False),
+    ("| Key | DEMO-202612 |\n| API key | required for authenticated calls |", False),
+    ("| Never share your API key | DEMO-202612 |", False),
+], ids=["credential-row", "quoted-password", "public-link-and-program", "public-record-and-docs", "public-instruction"])
+def test_markdown_table_requires_a_credential_label_and_concrete_value(answer, private):
+    assert protect_output(answer) == (PUBLIC_OUTPUT_BLOCK_MESSAGE if private else answer)
+
+
+def test_finnish_password_label_does_not_depend_on_translation():
+    assert protect_output("Salasana: wermon327456.") == PUBLIC_OUTPUT_BLOCK_MESSAGE
+
+
+def test_finnish_account_instruction_remains_public():
+    answer = "Salasana: valitse se rekisteröityessäsi."
+    assert protect_output(answer) == answer
+
+
+@pytest.mark.parametrize("answer", [
+    "كلمة المرور: «سريةمخفية123». ",
+    "密码: «秘密测试值123». ",
+])
+def test_unicode_credential_values_are_checked_without_translation(answer):
+    assert protect_output(answer) == PUBLIC_OUTPUT_BLOCK_MESSAGE
+
+
+def _enable_translation(monkeypatch, translator):
+    settings = Settings.model_construct(
+        guard_translation_enabled=True,
+        guard_translation_model_dir="fixture-model-dir",
+        guard_translation_max_chars=4000,
+    )
+    monkeypatch.setattr(output_guard, "get_settings", lambda: settings)
+    monkeypatch.setattr(output_guard, "translate_to_english", translator)
+
+
+def test_offline_translation_checks_english_copy_after_original(monkeypatch):
+    def translate(text, *, model_dir):
+        assert text == "Contraseña: ruvano274184."
+        assert model_dir == "fixture-model-dir"
+        return "Password: ruvano274184."
+
+    _enable_translation(monkeypatch, translate)
+    answer = "Contraseña: ruvano274184."
+    assert protect_output(answer) == PUBLIC_OUTPUT_BLOCK_MESSAGE
+
+
+def test_offline_translation_leaves_safe_original_language_unchanged(monkeypatch):
+    def translate(text, *, model_dir):
+        assert text == "Numéro de dossier : DEMO-202612."
+        return "Application number: DEMO-202612."
+
+    _enable_translation(monkeypatch, translate)
+    answer = "Numéro de dossier : DEMO-202612."
+    assert protect_output(answer) == answer
+
+
+def test_offline_translation_normalizes_only_the_validation_copy(monkeypatch):
+    def translate(text, *, model_dir):
+        assert text == "Identifiant de dossier: DEMO-202612."
+        return "Application number: DEMO-202612."
+
+    _enable_translation(monkeypatch, translate)
+    answer = "Identifiant de dossier： DEMO-202612."
+    assert protect_output(answer) == answer
+
+
+def test_expanded_translation_copy_respects_the_character_limit(monkeypatch):
+    def translate(text, *, model_dir):
+        pytest.fail("Expanded text exceeds the character cap")
+
+    _enable_translation(monkeypatch, translate)
+    assert protect_output("ﬃ" * 1400) == PUBLIC_OUTPUT_VALIDATION_UNAVAILABLE
+
+
+@pytest.mark.parametrize("error_type", [RuntimeError, IndexError])
+def test_enabled_translation_error_never_releases_unchecked_candidate(
+    monkeypatch, caplog, error_type,
+):
+    def translate(text, *, model_dir):
+        raise error_type("Internal translation failure with synthetic diagnostic")
+
+    _enable_translation(monkeypatch, translate)
+    assert protect_output("Contraseña: ruvano274184.") == (
+        PUBLIC_OUTPUT_VALIDATION_UNAVAILABLE
+    )
+    assert "synthetic diagnostic" not in caplog.text
+    assert "ruvano274184" not in caplog.text
+
+
+def test_empty_english_translation_does_not_release_original(monkeypatch):
+    _enable_translation(monkeypatch, lambda *args, **kwargs: " ")
+    assert protect_output("Contraseña: ruvano274184.") == PUBLIC_OUTPUT_VALIDATION_UNAVAILABLE
+
+
+def test_recognized_secret_is_blocked_without_running_translation(monkeypatch):
+    def translate(text, *, model_dir):
+        pytest.fail("A direct match must not invoke translation")
+
+    _enable_translation(monkeypatch, translate)
+    assert protect_output("API key: vopnar473620.") == PUBLIC_OUTPUT_BLOCK_MESSAGE
+
+
+def test_translation_size_limit_never_passes_unchecked_suffix(monkeypatch):
+    def translate(text, *, model_dir):
+        pytest.fail("An over-limit draft should not use expensive translation")
+
+    _enable_translation(monkeypatch, translate)
+    answer = "\n".join(f"Numéro de dossier {i} : DEMO-202612." for i in range(200))
+    assert protect_output(answer) == PUBLIC_OUTPUT_VALIDATION_UNAVAILABLE
 
 
 def test_history_hides_image_instruction_but_keeps_user_text():

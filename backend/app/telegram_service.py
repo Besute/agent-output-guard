@@ -374,7 +374,9 @@ class TelegramService:
             return
         await self._send(
             token, chat_id,
-            protect_output(response, session_ids=(hermes_session_id, used_hermes_session_id)),
+            await asyncio.to_thread(
+                protect_output, response, session_ids=(hermes_session_id, used_hermes_session_id),
+            ),
         )
         logger.info(
             "Telegram answer complete in %.1fs: chat=%s",

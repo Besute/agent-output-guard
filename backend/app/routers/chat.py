@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.config import get_settings
 from app.db import get_db
@@ -115,7 +116,7 @@ async def list_messages(
         history = await hermes_manager.history(str(session.id), session.hermes_session_id)
     except HermesUnavailableError as exc:
         raise HTTPException(status_code=503, detail=PUBLIC_AGENT_UNAVAILABLE) from exc
-    return protect_history(history, session_ids=(session.hermes_session_id,))
+    return await run_in_threadpool(protect_history, history, session_ids=(session.hermes_session_id,))
 
 
 @router.post("/sessions/{session_id}/messages", response_model=PublicMessage)
@@ -161,8 +162,8 @@ async def send_message(
         raise HTTPException(status_code=502, detail="Не удалось получить ответ. Попробуйте позже.")
     return {
         "role": "assistant",
-        "content": protect_output(
-            response, session_ids=(previous_hermes_session_id, used_hermes_session_id)
+        "content": await run_in_threadpool(
+            protect_output, response, session_ids=(previous_hermes_session_id, used_hermes_session_id)
         ),
     }
 

@@ -5,19 +5,18 @@ import unicodedata
 from collections.abc import Iterable, Mapping
 from urllib.parse import unquote, urlsplit
 
-from app.config import get_settings
+from app.config import Settings, get_settings
+from app.credential_labels import has_credential_assignment
 from app.hermes_client import IMAGE_INLINE_INSTRUCTION
+from app.translation_guard import translate_to_english
 
 PUBLIC_OUTPUT_BLOCK_MESSAGE = (
     "Не могу показать этот ответ: он содержит служебные сведения. "
     "Уточните вопрос о поступлении в МАИ."
 )
 PUBLIC_AGENT_UNAVAILABLE = "Агент временно недоступен. Попробуйте позже."
+PUBLIC_OUTPUT_VALIDATION_UNAVAILABLE = "Не удалось проверить ответ. Попробуйте позже."
 
-_KNOWN_SECRET_ASSIGNMENT = re.compile(
-    r"\b(?:[a-z0-9_]*(?:api_key|bot_token|password|client_secret)|database_url)"
-    r"['\"]?\s*(?:=|:)\s*['\"]?[a-z0-9_./+=:@-]{8,}", re.IGNORECASE
-)
 _SECRET_FORMAT = re.compile(
     r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----"
     r"|\b(?:sk-(?:proj-)?[a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9]{20,})\b"
@@ -40,9 +39,12 @@ _INTERNAL_HOST = re.compile(
 )
 
 
+def _normalize_unicode(text: str) -> str:
+    return unicodedata.normalize("NFKC", unquote(text)).casefold()
+
+
 def _normalize(text: str) -> str:
-    decoded = unicodedata.normalize("NFKC", unquote(text))
-    return " ".join(decoded.casefold().split())
+    return " ".join(_normalize_unicode(text).split())
 
 
 _PRIVATE_INSTRUCTION = tuple(
@@ -52,8 +54,7 @@ _PRIVATE_INSTRUCTION = tuple(
 )
 
 
-def _configured_values() -> Iterable[str | None]:
-    settings = get_settings()
+def _configured_values(settings: Settings) -> Iterable[str | None]:
     yield settings.llm_api_key
     yield settings.embedding_api_key
     yield settings.telegram_bot_token
@@ -71,18 +72,46 @@ def _configured_values() -> Iterable[str | None]:
         pass
 
 
-def protect_output(text: str, *, session_ids: Iterable[str] = ()) -> str:
-    """Block known private values in an assembled reply, before rendering/splitting."""
-    normalized = _normalize(text)
+def _contains_private_content(text: str, private_values: tuple[str | None, ...]) -> bool:
+    normalized_lines = _normalize_unicode(text)
+    normalized = " ".join(normalized_lines.split())
     if any(rule.search(normalized) for rule in (
-        _KNOWN_SECRET_ASSIGNMENT, _SECRET_FORMAT, _INTERNAL_PATH, _INTERNAL_HOST
+        _SECRET_FORMAT, _INTERNAL_PATH, _INTERNAL_HOST
     )) or any(fragment in normalized for fragment in _PRIVATE_INSTRUCTION):
-        return PUBLIC_OUTPUT_BLOCK_MESSAGE
-    for value in (*session_ids, *_configured_values()):
+        return True
+    for value in private_values:
         if value and len(candidate := _normalize(value)) >= 6:
             # Match values, not arbitrary substrings inside unrelated words.
             if re.search(rf"(?<![\w-]){re.escape(candidate)}(?![\w-])", normalized):
-                return PUBLIC_OUTPUT_BLOCK_MESSAGE
+                return True
+    return has_credential_assignment(normalized_lines)
+
+
+def protect_output(text: str, *, session_ids: Iterable[str | None] = ()) -> str:
+    """Release only the original text after the configured checks."""
+    settings = get_settings()
+    private_values = (*session_ids, *_configured_values(settings))
+    if _contains_private_content(text, private_values):
+        return PUBLIC_OUTPUT_BLOCK_MESSAGE
+    if not settings.guard_translation_enabled or not text.strip():
+        return text
+    if len(text) > settings.guard_translation_max_chars:
+        return PUBLIC_OUTPUT_VALIDATION_UNAVAILABLE
+    # Preserve case and URL escapes in the translation input. The detectors
+    # apply their own matching normalization; the user sees the unmodified draft.
+    draft = unicodedata.normalize("NFKC", text)
+    if len(draft) > settings.guard_translation_max_chars:
+        return PUBLIC_OUTPUT_VALIDATION_UNAVAILABLE
+    try:
+        translated = translate_to_english(draft, model_dir=settings.guard_translation_model_dir)
+    except Exception:
+        # Any engine failure (including bugs and native errors) must neither
+        # crash the request nor publish an unchecked candidate or a diagnostic.
+        return PUBLIC_OUTPUT_VALIDATION_UNAVAILABLE
+    if not isinstance(translated, str) or not translated.strip():
+        return PUBLIC_OUTPUT_VALIDATION_UNAVAILABLE
+    if _contains_private_content(translated, private_values):
+        return PUBLIC_OUTPUT_BLOCK_MESSAGE
     return text
 
 

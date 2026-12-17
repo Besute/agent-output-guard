@@ -84,6 +84,7 @@ data/
 uploads/
 tmp/
 temp/
+backend/guard-models/
 
 # OS and editor files
 .DS_Store
