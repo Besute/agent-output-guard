@@ -1,5 +1,6 @@
 """Local guard for assistant text at the Web and Telegram output boundary."""
 
+import logging
 import re
 import unicodedata
 from collections.abc import Iterable, Mapping
@@ -8,7 +9,10 @@ from urllib.parse import unquote, urlsplit
 from app.config import Settings, get_settings
 from app.credential_labels import has_credential_assignment
 from app.hermes_client import IMAGE_INLINE_INSTRUCTION
+from app.semantic_guard import SemanticGuardUnavailableError, has_semantic_leak
 from app.translation_guard import translate_to_english
+
+logger = logging.getLogger(__name__)
 
 PUBLIC_OUTPUT_BLOCK_MESSAGE = (
     "Не могу показать этот ответ: он содержит служебные сведения. "
@@ -72,9 +76,13 @@ def _configured_values(settings: Settings) -> Iterable[str | None]:
         pass
 
 
-def _contains_private_content(text: str, private_values: tuple[str | None, ...]) -> bool:
+def _contains_private_content(
+    text: str, private_values: tuple[str | None, ...], *, guard_key: str = "",
+) -> bool:
     normalized_lines = _normalize_unicode(text)
     normalized = " ".join(normalized_lines.split())
+    if guard_key and guard_key in normalized:
+        return True
     if any(rule.search(normalized) for rule in (
         _SECRET_FORMAT, _INTERNAL_PATH, _INTERNAL_HOST
     )) or any(fragment in normalized for fragment in _PRIVATE_INSTRUCTION):
@@ -90,28 +98,43 @@ def _contains_private_content(text: str, private_values: tuple[str | None, ...])
 def protect_output(text: str, *, session_ids: Iterable[str | None] = ()) -> str:
     """Release only the original text after the configured checks."""
     settings = get_settings()
+    guard_secret = settings.guard_semantic_api_key
+    guard_key = guard_secret.get_secret_value().strip() if guard_secret else ""
+    normalized_key = _normalize(guard_key)
     private_values = (*session_ids, *_configured_values(settings))
-    if _contains_private_content(text, private_values):
+    if _contains_private_content(text, private_values, guard_key=normalized_key):
         return PUBLIC_OUTPUT_BLOCK_MESSAGE
-    if not settings.guard_translation_enabled or not text.strip():
+    if not text.strip():
         return text
-    if len(text) > settings.guard_translation_max_chars:
+    if (
+        (settings.guard_translation_enabled or guard_key)
+        and len(text) > settings.guard_translation_max_chars
+    ):
         return PUBLIC_OUTPUT_VALIDATION_UNAVAILABLE
-    # Preserve case and URL escapes in the translation input. The detectors
-    # apply their own matching normalization; the user sees the unmodified draft.
-    draft = unicodedata.normalize("NFKC", text)
-    if len(draft) > settings.guard_translation_max_chars:
-        return PUBLIC_OUTPUT_VALIDATION_UNAVAILABLE
-    try:
-        translated = translate_to_english(draft, model_dir=settings.guard_translation_model_dir)
-    except Exception:
-        # Any engine failure (including bugs and native errors) must neither
-        # crash the request nor publish an unchecked candidate or a diagnostic.
-        return PUBLIC_OUTPUT_VALIDATION_UNAVAILABLE
-    if not isinstance(translated, str) or not translated.strip():
-        return PUBLIC_OUTPUT_VALIDATION_UNAVAILABLE
-    if _contains_private_content(translated, private_values):
-        return PUBLIC_OUTPUT_BLOCK_MESSAGE
+    if settings.guard_translation_enabled:
+        # Preserve case and URL escapes in the translation input.
+        draft = unicodedata.normalize("NFKC", text)
+        if len(draft) > settings.guard_translation_max_chars:
+            return PUBLIC_OUTPUT_VALIDATION_UNAVAILABLE
+        try:
+            translated = translate_to_english(draft, model_dir=settings.guard_translation_model_dir)
+        except Exception:
+            return PUBLIC_OUTPUT_VALIDATION_UNAVAILABLE
+        if not isinstance(translated, str) or not translated.strip():
+            return PUBLIC_OUTPUT_VALIDATION_UNAVAILABLE
+        if _contains_private_content(translated, private_values, guard_key=normalized_key):
+            return PUBLIC_OUTPUT_BLOCK_MESSAGE
+    if guard_key:
+        try:
+            blocked = has_semantic_leak(
+                text, api_key=guard_key, ca_bundle=settings.ai_api_ca_bundle,
+            )
+        except SemanticGuardUnavailableError:
+            logger.warning("Semantic output check unavailable")
+            return PUBLIC_OUTPUT_VALIDATION_UNAVAILABLE
+        logger.info("Semantic output check: %s", "blocked" if blocked else "allowed")
+        if blocked:
+            return PUBLIC_OUTPUT_BLOCK_MESSAGE
     return text
 
 

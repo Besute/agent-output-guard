@@ -45,6 +45,7 @@ services:
       GUARD_TRANSLATION_ENABLED: ${GUARD_TRANSLATION_ENABLED:-true}
       GUARD_TRANSLATION_MODEL_DIR: ${GUARD_TRANSLATION_MODEL_DIR:-/app/guard-models}
       GUARD_TRANSLATION_MAX_CHARS: ${GUARD_TRANSLATION_MAX_CHARS:-4000}
+      GUARD_SEMANTIC_API_KEY: ${GUARD_SEMANTIC_API_KEY:-}
       # Hermes' tirith security scanner auto-downloads a binary from GitHub on
       # first use; the container has no unrestricted egress and the download
       # hangs the agent turn. Disable it (inherited by hermes-acp via env).

@@ -165,6 +165,8 @@ class HermesClientManager:
         if not cwd.is_dir():
             raise HermesUnavailableError(f"Hermes working directory does not exist: {cwd}")
 
+        agent_environment = os.environ.copy()
+        agent_environment.pop("GUARD_SEMANTIC_API_KEY", None)
         try:
             process = await asyncio.create_subprocess_exec(
                 *command,
@@ -174,7 +176,7 @@ class HermesClientManager:
                 stderr=asyncio.subprocess.DEVNULL,
                 # ACP JSON lines can include long tool results and image data.
                 limit=50 * 1024 * 1024,
-                env=os.environ.copy(),
+                env=agent_environment,
             )
         except OSError as exc:
             raise HermesUnavailableError("Unable to start Hermes ACP") from exc

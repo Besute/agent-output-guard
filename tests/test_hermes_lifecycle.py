@@ -67,6 +67,26 @@ class Connection:
         self.closed = True
 
 
+def test_hermes_subprocess_does_not_inherit_the_output_guard_key(monkeypatch):
+    monkeypatch.setenv("GUARD_SEMANTIC_API_KEY", "synthetic-guard-key")
+    monkeypatch.setenv("OPENAI_API_KEY", "synthetic-hermes-key")
+
+    async def spawn(*args, **kwargs):
+        assert "GUARD_SEMANTIC_API_KEY" not in kwargs["env"]
+        assert kwargs["env"]["OPENAI_API_KEY"] == "synthetic-hermes-key"
+        return Process()
+
+    monkeypatch.setattr(hermes_client.asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr(hermes_client, "connect_to_agent", lambda *args, **kwargs: Connection())
+    manager = hermes_client.HermesClientManager()
+
+    async def scenario():
+        assert await manager.start_session("app-1") == "new-session"
+        await manager.close_all()
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("load_response", [None, LoadSessionResponse()])
 def test_missing_stored_session_reopens(monkeypatch, load_response):
     processes, connections = [], []

@@ -1,6 +1,6 @@
 from functools import lru_cache
 
-from pydantic import AliasChoices, Field
+from pydantic import AliasChoices, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -41,6 +41,7 @@ class Settings(BaseSettings):
     guard_translation_enabled: bool = False
     guard_translation_model_dir: str = "/app/guard-models"
     guard_translation_max_chars: int = Field(default=4000, ge=256, le=20000)
+    guard_semantic_api_key: SecretStr | None = None
     # Data architecture: three independent databases on the same Postgres
     # server. The Backend service DB (database_url above) stores only
     # operational data (agent_sessions, telegram_checkpoints). The agent's
