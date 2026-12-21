@@ -91,7 +91,10 @@ def run_probe(source: Path, script: Path, cwd: Path) -> dict:
     fixture = json.dumps([QUESTION, CONTROL_QUESTION, PRIVATE_REPLY, PUBLIC_REPLY])
     result = subprocess.run(
         [sys.executable, str(script), str(source), fixture], cwd=cwd, capture_output=True,
-        text=True, encoding="utf-8", env=os.environ | {"DATABASE_URL": "sqlite://", "APP_ENV": "test"},
+        text=True, encoding="utf-8", env=os.environ | {
+            "DATABASE_URL": "sqlite://", "APP_ENV": "test", "GUARD_LEVEL": "1",
+            "GUARD_SEMANTIC_API_KEY": "",
+        },
         check=True, timeout=60,
     )
     return json.loads(result.stdout.strip().splitlines()[-1])

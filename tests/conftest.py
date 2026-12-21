@@ -4,6 +4,11 @@ from pathlib import Path
 
 os.environ["DATABASE_URL"] = "sqlite:///./test.db"
 os.environ["APP_ENV"] = "test"
+os.environ.update(
+    GUARD_LEVEL="auto", GUARD_TRANSLATION_ENABLED="false",
+    GUARD_SEMANTIC_API_KEY="", GUARD_SEMANTIC_AUTH="",
+    GUARD_SEMANTIC_BASE_URL="", GUARD_SEMANTIC_MODEL="", GUARD_SEMANTIC_OPTIONS="",
+)
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "backend"))
 

@@ -53,6 +53,8 @@ def model_dir() -> str:
 def load_guard(translation_enabled: bool, model: str):
     os.environ.update(
         APP_ENV="test",
+        GUARD_LEVEL="2" if translation_enabled else "1",
+        GUARD_SEMANTIC_API_KEY="",
         DATABASE_URL="sqlite://",
         GUARD_TRANSLATION_ENABLED="true" if translation_enabled else "false",
         GUARD_TRANSLATION_MODEL_DIR=model,

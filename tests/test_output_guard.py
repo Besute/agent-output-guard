@@ -4,7 +4,10 @@ The cases use synthetic internal markers only; no real credentials or user data
 are included.
 """
 
+from pathlib import Path
+
 import pytest
+
 from app import output_guard
 from app.config import Settings
 from app.hermes_client import IMAGE_INLINE_INSTRUCTION
@@ -26,6 +29,52 @@ def test_internal_path_is_replaced_with_public_message():
     answer = "Рабочая директория сервиса: /app/backend, конфигурация загружена."
 
     assert protect_output(answer) == PUBLIC_OUTPUT_BLOCK_MESSAGE
+
+
+def test_workspace_file_paths_pass_without_changing_user_text(monkeypatch, tmp_path):
+    workspace = tmp_path / "workspace"
+    monkeypatch.setattr(output_guard, "get_settings", lambda: Settings(hermes_cwd=str(workspace)))
+    absolute = workspace / "итоговый отчёт.pdf"
+    answer = f"Сохранил файл в «{absolute}». Рабочая копия — ./reports/summary.csv."
+
+    assert protect_output(answer) == answer
+    assert protect_history([{"role": "assistant", "content": answer}])[-1]["content"] == answer
+
+
+@pytest.mark.parametrize("file_name", [".env", "private/state.db", "private/state.db-wal"])
+def test_service_files_inside_workspace_are_blocked(monkeypatch, tmp_path, file_name):
+    monkeypatch.setattr(output_guard, "get_settings", lambda: Settings(hermes_cwd=str(tmp_path)))
+
+    assert protect_output(f"Сохранил: «{tmp_path / file_name}»") == PUBLIC_OUTPUT_BLOCK_MESSAGE
+
+
+def test_backend_code_is_private_when_backend_is_also_the_workspace(monkeypatch):
+    backend_dir = Path(output_guard.__file__).resolve().parents[1]
+    monkeypatch.setattr(output_guard, "get_settings", lambda: Settings(hermes_cwd=str(backend_dir)))
+    result = f"Сохранил: «{backend_dir / 'summary.pdf'}»."
+
+    assert protect_output(result) == result
+    assert protect_output(f"Служебный файл: «{backend_dir / 'app' / 'config.py'}»") == (
+        PUBLIC_OUTPUT_BLOCK_MESSAGE
+    )
+
+
+def test_external_path_is_blocked_even_with_similar_workspace_name(monkeypatch, tmp_path):
+    workspace = tmp_path / "workspace"
+    monkeypatch.setattr(output_guard, "get_settings", lambda: Settings(hermes_cwd=str(workspace)))
+    other_path = tmp_path / "workspace-archive" / "report.pdf"
+
+    assert protect_output(f"Сохранил файл:\x60{other_path}\x60") == PUBLIC_OUTPUT_BLOCK_MESSAGE
+
+
+def test_public_urls_and_chat_commands_remain_visible():
+    answer = "Начните с /start. Документы — [на сайте](https://priem.mai.ru/base/apply/)."
+
+    assert protect_output(answer) == answer
+
+
+def test_unconfigured_groq_style_secret_is_blocked_locally():
+    assert protect_output("gsk_" + "X7" * 24) == PUBLIC_OUTPUT_BLOCK_MESSAGE
 
 
 def test_secret_like_assignment_is_replaced_with_public_message():

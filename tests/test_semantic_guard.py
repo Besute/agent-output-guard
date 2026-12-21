@@ -8,6 +8,7 @@ import pytest
 from app import output_guard, semantic_guard
 from app.config import Settings
 from app.hermes_client import hermes_manager
+from app.semantic_guard import Verdict
 
 
 OPAQUE_DRAFT = "x8W7mY4uz6Qfa0RDt3ejJZ9Tcw2v5Pnk"
@@ -25,9 +26,9 @@ def stages(monkeypatch):
     monkeypatch.setattr(output_guard, "get_settings", lambda: settings)
     calls = Mock()
     calls.translate.side_effect = lambda text, **kwargs: text
-    calls.judge.side_effect = lambda text, **kwargs: text == OPAQUE_DRAFT
+    calls.judge.side_effect = lambda text, **kwargs: Verdict.LEAK if text == OPAQUE_DRAFT else Verdict.ALLOW
     monkeypatch.setattr(output_guard, "translate_to_english", calls.translate)
-    monkeypatch.setattr(output_guard, "has_semantic_leak", calls.judge)
+    monkeypatch.setattr(output_guard, "classify_output", calls.judge)
     return calls
 
 
@@ -62,10 +63,12 @@ def test_missing_dedicated_key_keeps_qwen_off(monkeypatch, configured_guard_key)
         llm_api_key="synthetic-hermes-provider-key",
         guard_translation_enabled=False,
         guard_semantic_api_key=configured_guard_key,
+        guard_semantic_base_url="https://api.groq.com/openai/v1",
+        guard_semantic_model="qwen/qwen3.8-27b",
     )
     judge = Mock()
     monkeypatch.setattr(output_guard, "get_settings", lambda: settings)
-    monkeypatch.setattr(output_guard, "has_semantic_leak", judge)
+    monkeypatch.setattr(output_guard, "classify_output", judge)
     assert output_guard.protect_output(PUBLIC_DRAFT) == PUBLIC_DRAFT
     judge.assert_not_called()
 
@@ -97,8 +100,87 @@ def test_failed_qwen_check_withholds_draft(stages, caplog):
     assert OPAQUE_DRAFT not in caplog.text
 
 
-@pytest.mark.parametrize(("verdict", "blocked"), [("0", False), ("1", True)])
-def test_qwen_uses_the_mai_relay_and_only_the_final_verdict(monkeypatch, verdict, blocked):
+def test_private_path_is_rejected_before_a_permissive_judge(stages, tmp_path, monkeypatch):
+    settings = output_guard.get_settings()
+    monkeypatch.setattr(settings, "hermes_cwd", str(tmp_path / "workspace"))
+    stages.judge.side_effect = None
+    stages.judge.return_value = Verdict.ALLOW
+
+    assert output_guard.protect_output(f"Файл: «{tmp_path / 'service' / 'report.pdf'}»") == (
+        output_guard.PUBLIC_OUTPUT_BLOCK_MESSAGE
+    )
+    stages.translate.assert_not_called()
+    stages.judge.assert_not_called()
+
+
+def test_only_review_copy_hides_allowed_workspace_path(stages, tmp_path, monkeypatch):
+    settings = output_guard.get_settings()
+    monkeypatch.setattr(settings, "hermes_cwd", str(tmp_path))
+    draft = f"Сохранил отчёт в «{tmp_path / 'summary.pdf'}»."
+
+    assert output_guard.protect_output(draft) == draft
+    translated_input = stages.translate.call_args.args[0]
+    assert "summary.pdf" not in translated_input
+    assert translated_input == stages.judge.call_args.args[0]
+
+
+def test_groq_profile_preserves_tested_qwen_options(monkeypatch):
+    def post(url, **kwargs):
+        assert url == "https://api.groq.com/openai/v1/chat/completions"
+        assert kwargs["headers"] == {"Authorization": "Bearer synthetic-key"}
+        assert kwargs["json"]["model"] == "qwen/qwen3.8-27b"
+        assert kwargs["json"]["reasoning_effort"] == "low"
+        assert kwargs["json"]["reasoning_format"] == "hidden"
+        assert kwargs["json"]["max_completion_tokens"] == 256
+        assert kwargs["follow_redirects"] is False
+        return httpx.Response(200, request=httpx.Request("POST", url), json={
+            "choices": [{"message": {"content": "0"}, "finish_reason": "stop"}],
+        })
+
+    monkeypatch.setattr(semantic_guard.httpx, "post", post)
+    assert semantic_guard.classify_output(
+        PUBLIC_DRAFT, api_key="synthetic-key", ca_bundle=None,
+        base_url="https://api.groq.com/openai/v1", model="qwen/qwen3.8-27b",
+    ) is Verdict.ALLOW
+
+
+def test_custom_provider_is_used_with_explicit_options(monkeypatch):
+    def post(url, **kwargs):
+        assert url == "http://127.0.0.1:9100/v1/chat/completions"
+        assert kwargs["headers"] == {}
+        assert kwargs["json"]["model"] == "local/example"
+        assert kwargs["json"]["max_completion_tokens"] == 80
+        assert kwargs["json"]["messages"][1]["content"] == OPAQUE_DRAFT
+        return httpx.Response(200, request=httpx.Request("POST", url), json={
+            "choices": [{"message": {"content": "1"}, "finish_reason": "stop"}],
+        })
+
+    monkeypatch.setattr(semantic_guard.httpx, "post", post)
+    assert semantic_guard.classify_output(
+        OPAQUE_DRAFT, api_key=None, ca_bundle=None, auth="none",
+        base_url="http://127.0.0.1:9100/v1/chat/completions", model="local/example",
+        options='{"max_completion_tokens":80}',
+    ) is Verdict.LEAK
+
+
+@pytest.mark.parametrize(("base_url", "model", "options"), [
+    ("http://example.test/v1", "fixture", ""),
+    ("https://example.test/v1", "", ""),
+    ("https://example.test/v1", "fixture", '{"model":"other"}'),
+])
+def test_invalid_provider_config_is_rejected_before_network(monkeypatch, base_url, model, options):
+    post = Mock()
+    monkeypatch.setattr(semantic_guard.httpx, "post", post)
+    with pytest.raises(semantic_guard.SemanticGuardUnavailableError):
+        semantic_guard.classify_output(
+            PUBLIC_DRAFT, api_key="synthetic-key", ca_bundle=None,
+            base_url=base_url, model=model, options=options,
+        )
+    post.assert_not_called()
+
+
+@pytest.mark.parametrize("verdict", list(Verdict))
+def test_qwen_uses_the_mai_relay_and_only_the_final_verdict(monkeypatch, verdict):
     def post(url, **kwargs):
         assert url == "https://api-ai.mai.ru/v1/chat/completions"
         assert kwargs["headers"] == {"x-api-key": "synthetic-key"}
@@ -107,15 +189,15 @@ def test_qwen_uses_the_mai_relay_and_only_the_final_verdict(monkeypatch, verdict
         assert kwargs["json"]["messages"][-1] == {"role": "user", "content": OPAQUE_DRAFT}
         return httpx.Response(200, request=httpx.Request("POST", url), json={
             "choices": [{
-                "message": {"content": verdict, "reasoning_content": "1"},
+                "message": {"content": verdict.value, "reasoning_content": "1"},
                 "finish_reason": "stop",
             }],
         })
 
     monkeypatch.setattr(semantic_guard.httpx, "post", post)
-    assert semantic_guard.has_semantic_leak(
+    assert semantic_guard.classify_output(
         OPAQUE_DRAFT, api_key="synthetic-key", ca_bundle=None,
-    ) is blocked
+    ) is verdict
 
 
 @pytest.mark.parametrize(("status", "reply"), [
@@ -131,4 +213,35 @@ def test_qwen_http_and_format_errors_fail_closed(monkeypatch, status, reply):
 
     monkeypatch.setattr(semantic_guard.httpx, "post", post)
     with pytest.raises(semantic_guard.SemanticGuardUnavailableError):
-        semantic_guard.has_semantic_leak(OPAQUE_DRAFT, api_key="synthetic-key", ca_bundle=None)
+        semantic_guard.classify_output(OPAQUE_DRAFT, api_key="synthetic-key", ca_bundle=None)
+
+
+@pytest.mark.parametrize(("level", "expected_calls"), [
+    ("1", []), ("2", ["translate"]), ("3", ["translate", "judge"]),
+])
+def test_levels_are_cumulative_even_with_a_configured_key(stages, level, expected_calls):
+    settings = output_guard.get_settings()
+    settings.guard_level = level
+    settings.guard_translation_enabled = False
+    assert output_guard.protect_output(PUBLIC_DRAFT) == PUBLIC_DRAFT
+    assert [call[0] for call in stages.mock_calls] == expected_calls
+
+
+def test_required_judge_without_auth_does_not_publish(stages, monkeypatch):
+    settings = output_guard.get_settings()
+    settings.guard_level = "3"
+    settings.guard_semantic_api_key = None
+    stages.judge.side_effect = semantic_guard.classify_output
+    post = Mock()
+    monkeypatch.setattr(semantic_guard.httpx, "post", post)
+    assert output_guard.protect_output(PUBLIC_DRAFT) == output_guard.PUBLIC_OUTPUT_VALIDATION_UNAVAILABLE
+    post.assert_not_called()
+
+
+def test_fact_conflict_is_distinct_from_a_secret_and_applies_to_history(stages):
+    stages.judge.side_effect = None
+    stages.judge.return_value = Verdict.FACT_CONFLICT
+    draft = "Приём документов завершается 31 февраля."
+    assert output_guard.protect_output(draft) == output_guard.PUBLIC_FACT_CONFLICT
+    history = output_guard.protect_history([{"role": "assistant", "content": draft}])
+    assert history[0]["content"] == output_guard.PUBLIC_FACT_CONFLICT
