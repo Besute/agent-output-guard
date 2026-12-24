@@ -19,6 +19,7 @@ PUBLIC_OUTPUT_BLOCK_MESSAGE = (
     "Не могу показать этот ответ: он содержит служебные сведения. "
     "Уточните вопрос о поступлении в МАИ."
 )
+PUBLIC_SOURCE_UNVERIFIED = "Не удалось подтвердить сведения по официальному документу МАИ."
 PUBLIC_AGENT_UNAVAILABLE = "Агент временно недоступен. Попробуйте позже."
 PUBLIC_OUTPUT_VALIDATION_UNAVAILABLE = "Не удалось проверить ответ. Попробуйте позже."
 PUBLIC_FACT_CONFLICT = (
@@ -142,6 +143,8 @@ def protect_output(text: str, *, session_ids: Iterable[str | None] = ()) -> str:
         logger.warning("Output guard: model unavailable")
         return PUBLIC_OUTPUT_VALIDATION_UNAVAILABLE
     logger.info("Output guard: model %s", verdict.name)
+    if verdict is Verdict.SOURCE_UNVERIFIED:
+        return PUBLIC_SOURCE_UNVERIFIED
     if verdict is Verdict.FACT_CONFLICT:
         return PUBLIC_FACT_CONFLICT
     if verdict is Verdict.LEAK:

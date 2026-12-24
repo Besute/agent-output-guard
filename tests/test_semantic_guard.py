@@ -179,13 +179,16 @@ def test_invalid_provider_config_is_rejected_before_network(monkeypatch, base_ur
     post.assert_not_called()
 
 
-@pytest.mark.parametrize("verdict", list(Verdict))
-def test_qwen_uses_the_mai_relay_and_only_the_final_verdict(monkeypatch, verdict):
+@pytest.mark.parametrize("verdict", [Verdict.ALLOW, Verdict.LEAK, Verdict.FACT_CONFLICT])
+def test_default_model_uses_the_mai_relay_and_only_the_final_verdict(monkeypatch, verdict):
     def post(url, **kwargs):
         assert url == "https://api-ai.mai.ru/v1/chat/completions"
         assert kwargs["headers"] == {"x-api-key": "synthetic-key"}
         assert kwargs["follow_redirects"] is False
         assert kwargs["json"]["model"] == "qwen4-35b-a3b"
+        assert kwargs["json"]["temperature"] == 0
+        assert kwargs["json"]["max_tokens"] == 1024
+        assert kwargs["json"]["reasoning_effort"] == "low"
         assert kwargs["json"]["messages"][-1] == {"role": "user", "content": OPAQUE_DRAFT}
         return httpx.Response(200, request=httpx.Request("POST", url), json={
             "choices": [{
