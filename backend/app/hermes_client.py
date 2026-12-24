@@ -5,15 +5,16 @@ session id (a UUID string). Each app session maps to one Hermes session
 (``hermes_session_id``); the conversation transcript and agent memory live
 in Hermes' own session store (``state.db``). A stored session is restored
 with ACP ``session/load``, which per the ACP spec replays the prior
-transcript back to the client as ``session_update`` notifications — the
-backend captures that replay as its history source instead of duplicating
-the transcript in its own database.
+transcript back to the client as ``session_update`` notifications. This
+replay is internal; the Backend's display history stores only public
+messages after Guard. Legacy dialogs can be imported from the replay once.
 """
 
 import asyncio
 import logging
 import os
 import shlex
+import sys
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -36,13 +37,50 @@ from app.config import get_settings
 
 logger = logging.getLogger(__name__)
 
+_AGENT_ENV_KEYS = {
+    "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "HOME", "USER", "LOGNAME",
+    "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "USERPROFILE", "APPDATA",
+    "LOCALAPPDATA", "TEMP", "TMP", "TMPDIR", "HERMES_HOME",
+    "HERMES_MODEL", "HERMES_BASE_URL", "HERMES_REASONING_EFFORT",
+    "OPENAI_API_KEY", "QWEN_API_KEY", "TIRITH_ENABLED",
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
+}
+
 
 class HermesUnavailableError(RuntimeError):
     """Raised when the configured Hermes ACP process cannot be used."""
 
 
 class HermesSessionLoadError(HermesUnavailableError):
-    """The agent explicitly rejected loading a stored session."""
+    """The agent was unable to load a stored session."""
+
+
+class HermesSessionMissingError(HermesSessionLoadError):
+    """Hermes explicitly reported that the stored session does not exist."""
+
+
+def _agent_launch(command: list[str], run_as: str | None) -> tuple[list[str], dict[str, str]]:
+    # Use an allowlist, not the Backend environment minus a few known keys.
+    env = {key: value for key, value in os.environ.items() if key.upper() in _AGENT_ENV_KEYS}
+    if not run_as:
+        return command, env
+    if sys.platform != "linux" or os.geteuid() != 0:
+        raise HermesUnavailableError("Cannot switch to the separate OS user for Hermes")
+    import pwd
+
+    try:
+        user = pwd.getpwnam(run_as)
+    except KeyError:
+        raise HermesUnavailableError("The separate OS user for Hermes is not installed") from None
+    if user.pw_uid == 0 or user.pw_gid == 0:
+        raise HermesUnavailableError("Hermes requires an unprivileged OS user and group")
+    env.update(HOME=user.pw_dir, HERMES_HOME=str(Path(user.pw_dir) / ".hermes"),
+               USER=user.pw_name, LOGNAME=user.pw_name)
+    return [
+        "/usr/bin/setpriv", f"--reuid={user.pw_uid}", f"--regid={user.pw_gid}",
+        "--clear-groups", "--no-new-privs", "--inh-caps=-all", "--ambient-caps=-all",
+        "--bounding-set=-all", "--", *command,
+    ], env
 
 
 #: Instruction prepended to the ACP prompt when an image is attached.
@@ -66,8 +104,8 @@ class HermesCallbacks(Client):
     During a prompt turn, assistant text chunks of the current turn are
     collected into ``messages``. While a stored session is being loaded
     (``replaying`` flag), the spec-mandated history replay is collected into
-    ``replay`` as merged user/assistant messages — that is the backend's
-    history source (Hermes is the single owner of the transcript).
+    ``replay`` as merged user/assistant messages. The private replay is read
+    by the Backend only to import old public histories through Guard.
     """
 
     def __init__(self) -> None:
@@ -108,8 +146,8 @@ class HermesProcess:
     callbacks: HermesCallbacks
     session_id: str
     last_used: float = field(default_factory=monotonic)
-    #: Transcript for UI history: seeded from the session/load replay and
-    #: appended to after each prompt turn.
+    #: Internal replay assembled from session/load and completed prompt turns.
+    #: The Backend never sends this directly as public history.
     history: list[dict[str, str]] = field(default_factory=list)
 
 
@@ -165,8 +203,9 @@ class HermesClientManager:
         if not cwd.is_dir():
             raise HermesUnavailableError(f"Hermes working directory does not exist: {cwd}")
 
-        agent_environment = os.environ.copy()
-        agent_environment.pop("GUARD_SEMANTIC_API_KEY", None)
+        if not settings.database_url.startswith("sqlite") and not settings.hermes_run_as:
+            raise HermesUnavailableError("PostgreSQL requires a separate OS user for Hermes")
+        command, agent_environment = _agent_launch(command, settings.hermes_run_as)
         try:
             process = await asyncio.create_subprocess_exec(
                 *command,
@@ -232,7 +271,7 @@ class HermesClientManager:
                 # Hermes returns null for a missing session. ACP SDK 0.9
                 # converts it into an empty LoadSessionResponse.
                 if loaded is None or not loaded.model_fields_set:
-                    raise HermesSessionLoadError("Hermes no longer has the stored session")
+                    raise HermesSessionMissingError("Hermes no longer has the stored session")
                 history = list(callbacks.replay)
             return HermesProcess(
                 process, connection, callbacks, hermes_session_id, history=history
@@ -248,9 +287,12 @@ class HermesClientManager:
             )
             raise HermesUnavailableError(detail) from exc
 
-    async def _open(self, session_id: str, previous_id: str | None) -> HermesProcess:
+    async def _open(
+        self, session_id: str, previous_id: str | None, *, recover: bool = True,
+    ) -> HermesProcess:
         entry = self._processes.get(session_id)
-        if entry is not None and entry.process.returncode is None:
+        if (entry is not None and entry.process.returncode is None
+                and (recover or entry.session_id == previous_id)):
             return entry
         await self._close_unlocked(session_id)
         await self.close_idle()
@@ -261,9 +303,10 @@ class HermesClientManager:
             try:
                 entry = await self._start(session_id, previous_id)
             except HermesSessionLoadError:
-                # Hermes lost the stored session (e.g. its state store was
-                # reset): start fresh; long-term MEMORY.md survives in the
-                # profile, the transcript does not.
+                # Only a caller preparing a prompt may recover by opening a
+                # different session. That is not a successful history load.
+                if not recover:
+                    raise
                 logger.info("Opening a fresh Hermes session for app session %s", session_id)
                 entry = await self._start(session_id, None)
             self._processes[session_id] = entry
@@ -339,14 +382,16 @@ class HermesClientManager:
     async def history(self, session_id: str, hermes_session_id: str | None) -> list[dict[str, str]]:
         """Return the session transcript as captured from Hermes.
 
-        Served from the warm process cache when one exists; otherwise the
-        stored session is loaded (ACP replay) and the captured transcript
-        returned.
+        Return the warm transcript for the stored ID, or load it via ACP.
+        A rejected load must not be imported as a successfully empty dialog.
         """
         if hermes_session_id is None:
             return []
         async with self._session(session_id):
-            entry = await self._open(session_id, hermes_session_id)
+            try:
+                entry = await self._open(session_id, hermes_session_id, recover=False)
+            except HermesSessionMissingError:
+                return []
             return [dict(item) for item in entry.history]
 
     async def close_session(self, session_id: str) -> None:

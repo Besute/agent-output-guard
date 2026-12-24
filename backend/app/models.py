@@ -1,10 +1,9 @@
 """Database models for the sessionless MAI-Agent architecture.
 
-The only unit of user context is an :class:`AgentSession` — a Hermes agent
-session bound to a chat surface (Web or Telegram). There are no user
-accounts, roles or profiles: the conversation transcript and the agent's
-long-term memory live in Hermes' own session store (``state.db``),
-referenced by ``AgentSession.hermes_session_id``.
+The only unit of agent context is an :class:`AgentSession` — a Hermes agent
+session bound to a chat surface (Web or Telegram). Hermes owns its internal
+context and memory. The service database stores the already checked public
+messages separately, so displaying the chat does not reload private drafts.
 """
 
 from datetime import date, datetime
@@ -12,6 +11,7 @@ from uuid import UUID, uuid4
 
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     Date,
     DateTime,
@@ -21,6 +21,7 @@ from sqlalchemy import (
     String,
     Text,
     Uuid,
+    false,
     func,
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -34,9 +35,9 @@ class AgentSession(Base):
     ``source`` is ``web`` or ``telegram``. ``external_id`` holds the Telegram
     chat id for telegram sessions — the only mapping between a chat and its
     session; web sessions are referenced by the client via their UUID and
-    have no external id. The transcript itself is not stored here: it
-    belongs to the Hermes session (``hermes_session_id``) and is read back
-    through the ACP ``session/load`` replay.
+    have no external id. ``public_history_ready`` distinguishes an existing
+    public transcript (including an empty one) from a pre-migration session
+    whose Hermes history must be checked before being imported.
     """
 
     __tablename__ = "agent_sessions"
@@ -48,12 +49,32 @@ class AgentSession(Base):
     source: Mapped[str] = mapped_column(String(16), nullable=False)
     external_id: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True)
     hermes_session_id: Mapped[str | None] = mapped_column(String(255), unique=True, nullable=True)
+    public_history_ready: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
+
+
+class PublicChatMessage(Base):
+    """User text or the final Backend-approved assistant message; no draft."""
+
+    __tablename__ = "public_chat_messages"
+    __table_args__ = (
+        CheckConstraint("role IN ('user', 'assistant')", name="ck_public_chat_messages_role"),
+        Index("ix_public_chat_messages_session_order", "session_id", "id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    session_id: Mapped[UUID] = mapped_column(
+        ForeignKey("agent_sessions.id", ondelete="CASCADE"), nullable=False
+    )
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
 
 
 class KnowledgeSource(Base):

@@ -4,11 +4,13 @@ The Hermes ACP layer (``hermes_manager``) is mocked; the database is real.
 """
 import base64
 from types import SimpleNamespace
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from app import hermes_client
+from app.db import SessionLocal
 from app.hermes_client import HermesUnavailableError, hermes_manager, with_image_instruction
+from app.models import AgentSession
 
 
 def _mock_hermes(monkeypatch, hermes_session_id="hermes-abc-123"):
@@ -39,6 +41,14 @@ def _mock_hermes(monkeypatch, hermes_session_id="hermes-abc-123"):
     monkeypatch.setattr(hermes_manager, "history", fake_history)
     monkeypatch.setattr(hermes_manager, "close_session", fake_close)
     return state
+
+
+def _legacy_web_session() -> UUID:
+    session_id = uuid4()
+    with SessionLocal() as db:
+        db.add(AgentSession(id=session_id, source="web", hermes_session_id="hermes-abc-123"))
+        db.commit()
+    return session_id
 
 
 def test_create_session_returns_only_public_fields(client, monkeypatch):
@@ -73,7 +83,8 @@ def test_hermes_unavailability_returns_public_error(client, monkeypatch, operati
         monkeypatch.setattr(hermes_manager, operation, unavailable)
         response = client.post("/chat/sessions", json={})
     else:
-        session_id = client.post("/chat/sessions", json={}).json()["id"]
+        session_id = (_legacy_web_session() if operation == "history"
+                      else client.post("/chat/sessions", json={}).json()["id"])
         path = f"/chat/sessions/{session_id}/messages"
         monkeypatch.setattr(hermes_manager, operation, unavailable)
         response = client.get(path) if operation == "history" else client.post(
@@ -97,8 +108,8 @@ def test_send_message_replies_and_history_is_served(client, monkeypatch):
     history = client.get(f"/chat/sessions/{session_id}/messages")
     assert history.status_code == 200
     assert history.json() == [
-        {"role": "user", "content": "first"},
-        {"role": "assistant", "content": "answered:first"},
+        {"role": "user", "content": "привет"},
+        sent.json(),
     ]
 
 
@@ -109,7 +120,7 @@ def test_history_serializes_only_public_message_fields(client, monkeypatch):
         return [{"role": "assistant", "content": "Ответ", "extra": "test metadata"}]
 
     monkeypatch.setattr(hermes_manager, "history", fake_history)
-    session_id = client.post("/chat/sessions", json={}).json()["id"]
+    session_id = _legacy_web_session()
 
     response = client.get(f"/chat/sessions/{session_id}/messages")
 
@@ -128,7 +139,7 @@ def test_public_history_keeps_image_caption_and_filters_assistant_text(client, m
         ]
 
     monkeypatch.setattr(hermes_manager, "history", history)
-    session_id = client.post("/chat/sessions", json={}).json()["id"]
+    session_id = _legacy_web_session()
     response = client.get(f"/chat/sessions/{session_id}/messages")
 
     assert response.status_code == 200
@@ -187,16 +198,25 @@ def test_delete_session(client, monkeypatch):
     assert state["closed"] == [session_id]
 
 
-def test_telegram_chat_maps_to_single_session(client, monkeypatch):
+@pytest.mark.parametrize("payload", [{"source": "telegram"}, {"external_id": "42"}])
+def test_web_api_creates_web_sessions_only(client, monkeypatch, payload):
     _mock_hermes(monkeypatch)
-    first = client.post(
-        "/chat/sessions", json={"source": "telegram", "external_id": "42"}
-    ).json()
-    second = client.post(
-        "/chat/sessions", json={"source": "telegram", "external_id": "42"}
-    ).json()
-    assert first["id"] == second["id"]
-    assert first["source"] == "telegram"
+    response = client.post("/chat/sessions", json=payload)
+    assert response.status_code == 422
+
+
+@pytest.mark.parametrize(("method", "suffix"), [
+    ("GET", ""), ("GET", "/messages"), ("POST", "/messages"), ("DELETE", ""),
+])
+def test_web_api_does_not_open_a_telegram_dialog(client, monkeypatch, method, suffix):
+    _mock_hermes(monkeypatch)
+    sid = uuid4()
+    with SessionLocal() as db:
+        db.add(AgentSession(id=sid, source="telegram", external_id="42", public_history_ready=True))
+        db.commit()
+    options = {"json": {"content": "Учебный вопрос"}} if method == "POST" else {}
+    response = client.request(method, f"/chat/sessions/{sid}{suffix}", **options)
+    assert response.status_code == 404
 
 
 def test_two_sessions_are_isolated(client, monkeypatch):

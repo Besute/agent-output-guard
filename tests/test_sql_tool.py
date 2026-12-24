@@ -7,9 +7,16 @@ display limit for SELECT results only, never an execution restriction.
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.engine import make_url
 
-from app.db import SessionLocal
+from app.db import SessionLocal, _url_for_db_name
 from app.mcp_tools import _validate_sql, run_sql, sql_query
+
+
+def test_database_url_changes_name_without_serializing_away_the_password():
+    url = make_url(_url_for_db_name("postgresql+psycopg://demo:fixture%40db@postgres/private", "business"))
+    assert url.database == "business"
+    assert url.password == "fixture@db"
 
 
 def test_validate_normalises_and_strips_trailing_semicolon():

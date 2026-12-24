@@ -16,9 +16,11 @@ from typing import Any
 from uuid import UUID
 
 import httpx
-from sqlalchemy import select, update
+from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.chat_text import PUBLIC_UNSUPPORTED_MESSAGE, is_supported_chat_text
 from app.config import get_settings
 from app.db import SessionLocal
 from app.hermes_client import (
@@ -28,9 +30,18 @@ from app.hermes_client import (
 )
 from app.models import AgentSession
 from app.output_guard import PUBLIC_AGENT_UNAVAILABLE, protect_output
-from app.telegram_checkpoint import read_checkpoint, save_checkpoint
+from app.public_history import (
+    PublicHistoryUnavailableError,
+    append_public_turn,
+    clear_public_history,
+    commit_public_history,
+    ensure_public_history,
+    history_lock,
+)
+from app.telegram_checkpoint import TelegramCheckpoint, read_checkpoint, save_checkpoint
 
 logger = logging.getLogger(__name__)
+
 
 IMAGE_MIME_BY_SUFFIX = {
     ".jpg": "image/jpeg",
@@ -104,9 +115,16 @@ class TelegramService:
                 continue
             if update_id != offset:
                 failed_attempts = 0
+            checkpoint_committed = False
             try:
-                await self._handle_update(token, update)
+                checkpoint_committed = bool(await self._handle_update(token, update, bot_id=bot_id))
             except Exception as exc:
+                # The DB may have applied the pre-send commit without sending
+                # an acknowledgement. Never overwrite an advanced checkpoint.
+                stored_offset, _ = await asyncio.to_thread(read_checkpoint, bot_id)
+                if stored_offset > update_id:
+                    offset, failed_attempts = stored_offset, 0
+                    continue
                 failed_attempts += 1
                 logger.warning(
                     "Telegram update %s was not processed on attempt %s: %s",
@@ -118,7 +136,8 @@ class TelegramService:
                     return update_id, failed_attempts
                 logger.error("Giving up on Telegram update %s after three attempts", update_id)
             offset, failed_attempts = update_id + 1, 0
-            await asyncio.to_thread(save_checkpoint, bot_id, offset, failed_attempts)
+            if not checkpoint_committed:
+                await asyncio.to_thread(save_checkpoint, bot_id, offset, failed_attempts)
         return offset, failed_attempts
 
     async def _poll(self, token: str) -> None:
@@ -173,7 +192,9 @@ class TelegramService:
         try:
             session = self._find_session(db, chat_id)
             if session is None:
-                session = AgentSession(source="telegram", external_id=chat_id)
+                session = AgentSession(
+                    source="telegram", external_id=chat_id, public_history_ready=True,
+                )
                 db.add(session)
                 db.commit()
                 db.refresh(session)
@@ -190,32 +211,28 @@ class TelegramService:
         finally:
             db.close()
 
-    @staticmethod
-    def _rebind_session(app_session_id: str, hermes_session_id: str) -> None:
-        with SessionLocal() as db:
-            db.execute(
-                update(AgentSession)
-                .where(AgentSession.id == UUID(app_session_id))
-                .values(hermes_session_id=hermes_session_id)
-            )
-            db.commit()
 
     # ── update handling ────────────────────────────────────────────────────
 
-    async def _handle_update(self, token: str, update: dict[str, Any]) -> None:
+    async def _handle_update(
+        self, token: str, update: dict[str, Any], *, bot_id: str | None = None,
+    ) -> bool | None:
+        """Return true if the update checkpoint was committed with its public turn."""
+        checkpoint = (bot_id, int(update["update_id"]) + 1) if bot_id is not None else None
         message = update.get("message") or {}
         chat = message.get("chat") or {}
         chat_id = str(chat.get("id", ""))
-        text = str(message.get("text", "")).strip()
         photos = message.get("photo") or []
-        if photos:
-            caption = str(message.get("caption", "")).strip()
-            logger.info(
-                "Telegram update %s: PHOTO from chat=%s caption=%r",
-                update.get("update_id"), chat_id, caption[:80],
-            )
-            await self._handle_photo(token, chat_id, photos, caption)
+        text = str(message.get("caption" if photos else "text") or "")
+        if chat_id and not is_supported_chat_text(text):
+            await self._send(token, chat_id, PUBLIC_UNSUPPORTED_MESSAGE)
             return
+        if photos:
+            logger.info(
+                "Telegram update %s: PHOTO from chat=%s",
+                update.get("update_id"), chat_id,
+            )
+            return await self._handle_photo(token, chat_id, photos, text, checkpoint=checkpoint)
         if message.get("document") and chat_id:
             await self._send(
                 token, chat_id, "Пока поддерживаются только текст и изображения."
@@ -228,14 +245,15 @@ class TelegramService:
             )
             return
         logger.info(
-            "Telegram update %s: TEXT from chat=%s text=%r",
-            update.get("update_id"), chat_id, text[:120],
+            "Telegram update %s: TEXT from chat=%s",
+            update.get("update_id"), chat_id,
         )
 
-        if text.startswith("/start"):
+        command = text.strip()
+        if command.startswith("/start"):
             await self._start_chat(token, chat_id)
             return
-        if text.startswith("/help"):
+        if command.startswith("/help"):
             await self._send(
                 token,
                 chat_id,
@@ -243,10 +261,10 @@ class TelegramService:
                 "Напишите вопрос текстом или отправьте фото — его проанализирует агент.",
             )
             return
-        if text.startswith("/new"):
+        if command.startswith("/new"):
             await self._new_chat(token, chat_id)
             return
-        await self._answer_user_message(token, chat_id, text)
+        return await self._answer_user_message(token, chat_id, text, checkpoint=checkpoint)
 
     async def _start_chat(self, token: str, chat_id: str) -> None:
         db = SessionLocal()
@@ -269,20 +287,36 @@ class TelegramService:
         with SessionLocal() as db:
             session = self._find_session(db, chat_id)
             if session is None:
-                session = AgentSession(source="telegram", external_id=chat_id)
+                session = AgentSession(
+                    source="telegram", external_id=chat_id, public_history_ready=True,
+                )
                 db.add(session)
                 db.commit()
                 db.refresh(session)
+            session_id = session.id
+        async with history_lock(session_id):
             try:
                 # reset_session opens a FRESH Hermes session and terminates
                 # the previous live process; start_session would keep the
                 # running process (and its context) when one already exists.
-                session.hermes_session_id = await hermes_manager.reset_session(str(session.id))
+                with SessionLocal() as db:
+                    session = db.get(AgentSession, session_id)
+                    if session is None:
+                        raise HermesUnavailableError("Missing Telegram session")
+                    db.rollback()
+                    new_id = await hermes_manager.reset_session(str(session_id))
+                    session.hermes_session_id = new_id
+                    clear_public_history(db, session)
+                    commit_public_history(db)
             except HermesUnavailableError:
-                db.commit()
                 await self._send(token, chat_id, PUBLIC_AGENT_UNAVAILABLE)
                 return
-            db.commit()
+            except PublicHistoryUnavailableError as exc:
+                # The old binding is still in the DB. Do not let a prompt
+                # reuse the new process whose binding could not be saved.
+                await hermes_manager.close_session(str(session_id))
+                await self._send(token, chat_id, str(exc))
+                return
         await self._send(token, chat_id, "Новый чат начат. Напишите вопрос.")
 
     async def _download_file(self, token: str, file_id: str) -> tuple[str, bytes] | None:
@@ -298,8 +332,9 @@ class TelegramService:
             return path, response.content
 
     async def _handle_photo(
-        self, token: str, chat_id: str, photos: list[dict[str, Any]], caption: str
-    ) -> None:
+        self, token: str, chat_id: str, photos: list[dict[str, Any]], caption: str,
+        *, checkpoint: tuple[str, int] | None = None,
+    ) -> bool | None:
         if not chat_id or not photos:
             return
         largest = max(photos, key=lambda item: int(item.get("file_size", 0)))
@@ -320,9 +355,10 @@ class TelegramService:
             "data": base64.b64encode(content).decode("ascii"),
             "mime_type": mime,
         }
-        await self._answer_user_message(
-            token, chat_id, caption or "Проанализируй прикрепленное изображение.",
+        return await self._answer_user_message(
+            token, chat_id, caption,
             content_blocks=content_blocks,
+            checkpoint=checkpoint,
         )
 
     async def _answer_user_message(
@@ -331,57 +367,87 @@ class TelegramService:
         chat_id: str,
         text: str,
         content_blocks: dict[str, str] | None = None,
-    ) -> None:
+        *, checkpoint: tuple[str, int] | None = None,
+    ) -> bool | None:
         t0 = datetime.now(UTC)
         logger.info(
-            "Telegram answer start: chat=%s with_image=%s text=%r",
-            chat_id, content_blocks is not None, text[:120],
+            "Telegram answer start: chat=%s with_image=%s",
+            chat_id, content_blocks is not None,
         )
         session_ids = await self._ensure_session(chat_id)
         if session_ids is None:
             await self._send(token, chat_id, PUBLIC_AGENT_UNAVAILABLE)
             return
-        app_session_id, hermes_session_id = session_ids
-        prompt_text = with_image_instruction(text) if content_blocks is not None else text
+        app_session_id, _ = session_ids
+        session_id = UUID(app_session_id)
+        prompt_text = text
+        if content_blocks is not None:
+            prompt_text = with_image_instruction(text or "Проанализируй прикрепленное изображение.")
         logger.info("Telegram hermes prompt start: session=%s", app_session_id)
         t1 = datetime.now(UTC)
-        try:
-            response, used_hermes_session_id = await hermes_manager.prompt(
-                app_session_id,
-                hermes_session_id,
-                prompt_text,
-                content_blocks=content_blocks,
-            )
-        except HermesUnavailableError:
-            logger.warning(
-                "Telegram agent prompt failed after %.1fs",
-                (datetime.now(UTC) - t1).total_seconds(),
-            )
-            await self._send(token, chat_id, PUBLIC_AGENT_UNAVAILABLE)
-            return
-        logger.info(
-            "Telegram hermes prompt done in %.1fs, response_len=%d",
-            (datetime.now(UTC) - t1).total_seconds(), len(response or ""),
-        )
-        if used_hermes_session_id and used_hermes_session_id != hermes_session_id:
-            self._rebind_session(app_session_id, used_hermes_session_id)
-            logger.info(
-                "Telegram session %s re-bound to hermes session %s",
-                app_session_id, used_hermes_session_id,
-            )
-        if not response:
-            await self._send(token, chat_id, "Не удалось получить ответ. Попробуйте позже.")
-            return
-        await self._send(
-            token, chat_id,
-            await asyncio.to_thread(
-                protect_output, response, session_ids=(hermes_session_id, used_hermes_session_id),
-            ),
-        )
+        async with history_lock(session_id):
+            try:
+                with SessionLocal() as db:
+                    session = db.get(AgentSession, session_id)
+                    if session is None or not session.hermes_session_id:
+                        raise HermesUnavailableError("Missing Telegram session")
+                    hermes_session_id = session.hermes_session_id
+                    await ensure_public_history(db, session)
+                response, used_hermes_session_id = await hermes_manager.prompt(
+                    app_session_id, hermes_session_id, prompt_text,
+                    content_blocks=content_blocks,
+                )
+                if used_hermes_session_id and used_hermes_session_id != hermes_session_id:
+                    with SessionLocal() as db:
+                        session = db.get(AgentSession, session_id)
+                        if session is None:
+                            raise HermesUnavailableError("Missing Telegram session")
+                        session.hermes_session_id = used_hermes_session_id
+                        commit_public_history(db)
+                if not response:
+                    await self._send(token, chat_id, "Не удалось получить ответ. Попробуйте позже.")
+                    return
+                public_answer = await asyncio.to_thread(
+                    protect_output, response, session_ids=(hermes_session_id, used_hermes_session_id),
+                )
+            except HermesUnavailableError:
+                logger.warning(
+                    "Telegram agent prompt failed after %.1fs",
+                    (datetime.now(UTC) - t1).total_seconds(),
+                )
+                await self._send(token, chat_id, PUBLIC_AGENT_UNAVAILABLE)
+                return
+            except PublicHistoryUnavailableError as exc:
+                await self._send(token, chat_id, str(exc))
+                return
+            try:
+                with SessionLocal() as db:
+                    session = db.get(AgentSession, session_id)
+                    if session is None:
+                        raise PublicHistoryUnavailableError("История диалога временно недоступна.")
+                    if checkpoint is not None:
+                        bot_id, next_offset = checkpoint
+                        db.merge(TelegramCheckpoint(
+                            bot_id=bot_id, next_offset=next_offset, failed_attempts=0,
+                        ))
+                    # Durable at-most-once attempt: consume the update in the
+                    # same commit as the exact checked turn. If the process
+                    # stops here, or between chunks, delivery may be incomplete;
+                    # neither Telegram nor a later DB write decides replay.
+                    append_public_turn(db, session, text, public_answer)
+            except SQLAlchemyError:
+                raise PublicHistoryUnavailableError("История диалога временно недоступна.") from None
+            try:
+                await self._send(token, chat_id, public_answer)
+            except Exception:
+                # Telegram may already have accepted any attempted chunk.
+                logger.warning("Telegram reply delivery is uncertain after commit; not retrying")
+                return checkpoint is not None
         logger.info(
             "Telegram answer complete in %.1fs: chat=%s",
             (datetime.now(UTC) - t0).total_seconds(), chat_id,
         )
+        return checkpoint is not None
 
 
 telegram_service = TelegramService()

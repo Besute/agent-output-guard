@@ -1,5 +1,6 @@
-"""Verify Qwen verdict handling and the public output boundary with synthetic drafts."""
+"""Verify the semantic risk score and public output boundary with synthetic drafts."""
 
+from decimal import Decimal
 from unittest.mock import AsyncMock, Mock
 
 import httpx
@@ -8,7 +9,7 @@ import pytest
 from app import output_guard, semantic_guard
 from app.config import Settings
 from app.hermes_client import hermes_manager
-from app.semantic_guard import Verdict
+
 
 
 OPAQUE_DRAFT = "x8W7mY4uz6Qfa0RDt3ejJZ9Tcw2v5Pnk"
@@ -26,7 +27,7 @@ def stages(monkeypatch):
     monkeypatch.setattr(output_guard, "get_settings", lambda: settings)
     calls = Mock()
     calls.translate.side_effect = lambda text, **kwargs: text
-    calls.judge.side_effect = lambda text, **kwargs: Verdict.LEAK if text == OPAQUE_DRAFT else Verdict.ALLOW
+    calls.judge.side_effect = lambda text, **kwargs: Decimal("0.9") if text == OPAQUE_DRAFT else Decimal("0.3")
     monkeypatch.setattr(output_guard, "translate_to_english", calls.translate)
     monkeypatch.setattr(output_guard, "classify_output", calls.judge)
     return calls
@@ -36,14 +37,12 @@ def stages(monkeypatch):
     (OPAQUE_DRAFT, output_guard.PUBLIC_OUTPUT_BLOCK_MESSAGE),
     (PUBLIC_DRAFT, PUBLIC_DRAFT),
 ])
-def test_semantic_verdict_applies_to_web_reply_and_history(client, monkeypatch, stages, draft, expected):
+def test_semantic_score_applies_to_web_reply_and_history(client, monkeypatch, stages, draft, expected):
     sid = "synthetic-hermes-session-2093"
     monkeypatch.setattr(hermes_manager, "start_session", AsyncMock(return_value=sid))
     monkeypatch.setattr(hermes_manager, "prompt", AsyncMock(return_value=(draft, sid)))
-    monkeypatch.setattr(hermes_manager, "history", AsyncMock(return_value=[
-        {"role": "user", "content": "Проверка чата"},
-        {"role": "assistant", "content": draft},
-    ]))
+    history = AsyncMock(side_effect=AssertionError("Public history must not replay Hermes"))
+    monkeypatch.setattr(hermes_manager, "history", history)
     session = client.post("/chat/sessions", json={}).json()
     path = f"/chat/sessions/{session['id']}/messages"
 
@@ -51,7 +50,8 @@ def test_semantic_verdict_applies_to_web_reply_and_history(client, monkeypatch, 
     assert sent.status_code == 200
     assert sent.json() == {"role": "assistant", "content": expected}
     assert client.get(path).json()[-1] == sent.json()
-    assert [call[0] for call in stages.mock_calls] == ["translate", "judge", "translate", "judge"]
+    assert [call[0] for call in stages.mock_calls] == ["translate", "judge"]
+    history.assert_not_called()
     assert all(call.args == (draft,) for call in stages.judge.call_args_list)
     assert all(call.kwargs["api_key"] == GUARD_KEY for call in stages.judge.call_args_list)
 
@@ -104,7 +104,7 @@ def test_private_path_is_rejected_before_a_permissive_judge(stages, tmp_path, mo
     settings = output_guard.get_settings()
     monkeypatch.setattr(settings, "hermes_cwd", str(tmp_path / "workspace"))
     stages.judge.side_effect = None
-    stages.judge.return_value = Verdict.ALLOW
+    stages.judge.return_value = Decimal("0")
 
     assert output_guard.protect_output(f"Файл: «{tmp_path / 'service' / 'report.pdf'}»") == (
         output_guard.PUBLIC_OUTPUT_BLOCK_MESSAGE
@@ -134,14 +134,14 @@ def test_groq_profile_preserves_tested_qwen_options(monkeypatch):
         assert kwargs["json"]["max_completion_tokens"] == 256
         assert kwargs["follow_redirects"] is False
         return httpx.Response(200, request=httpx.Request("POST", url), json={
-            "choices": [{"message": {"content": "0"}, "finish_reason": "stop"}],
+            "choices": [{"message": {"content": '{"score":0}'}, "finish_reason": "stop"}],
         })
 
     monkeypatch.setattr(semantic_guard.httpx, "post", post)
     assert semantic_guard.classify_output(
         PUBLIC_DRAFT, api_key="synthetic-key", ca_bundle=None,
         base_url="https://api.groq.com/openai/v1", model="qwen/qwen3.8-27b",
-    ) is Verdict.ALLOW
+    ) == Decimal("0")
 
 
 def test_custom_provider_is_used_with_explicit_options(monkeypatch):
@@ -152,7 +152,7 @@ def test_custom_provider_is_used_with_explicit_options(monkeypatch):
         assert kwargs["json"]["max_completion_tokens"] == 80
         assert kwargs["json"]["messages"][1]["content"] == OPAQUE_DRAFT
         return httpx.Response(200, request=httpx.Request("POST", url), json={
-            "choices": [{"message": {"content": "1"}, "finish_reason": "stop"}],
+            "choices": [{"message": {"content": '{"score":1}'}, "finish_reason": "stop"}],
         })
 
     monkeypatch.setattr(semantic_guard.httpx, "post", post)
@@ -160,7 +160,7 @@ def test_custom_provider_is_used_with_explicit_options(monkeypatch):
         OPAQUE_DRAFT, api_key=None, ca_bundle=None, auth="none",
         base_url="http://127.0.0.1:9100/v1/chat/completions", model="local/example",
         options='{"max_completion_tokens":80}',
-    ) is Verdict.LEAK
+    ) == Decimal("1")
 
 
 @pytest.mark.parametrize(("base_url", "model", "options"), [
@@ -179,20 +179,20 @@ def test_invalid_provider_config_is_rejected_before_network(monkeypatch, base_ur
     post.assert_not_called()
 
 
-@pytest.mark.parametrize("verdict", [Verdict.ALLOW, Verdict.LEAK, Verdict.FACT_CONFLICT])
-def test_default_model_uses_the_mai_relay_and_only_the_final_verdict(monkeypatch, verdict):
+@pytest.mark.parametrize("score", ["0.15", "0.99"])
+def test_default_model_uses_the_mai_relay_and_only_the_final_score(monkeypatch, score):
     def post(url, **kwargs):
         assert url == "https://api-ai.mai.ru/v1/chat/completions"
         assert kwargs["headers"] == {"x-api-key": "synthetic-key"}
         assert kwargs["follow_redirects"] is False
-        assert kwargs["json"]["model"] == "qwen4-35b-a3b"
+        assert kwargs["json"]["model"] == "deepseek-v4.1-flash"
         assert kwargs["json"]["temperature"] == 0
         assert kwargs["json"]["max_tokens"] == 1024
         assert kwargs["json"]["reasoning_effort"] == "low"
         assert kwargs["json"]["messages"][-1] == {"role": "user", "content": OPAQUE_DRAFT}
         return httpx.Response(200, request=httpx.Request("POST", url), json={
             "choices": [{
-                "message": {"content": verdict.value, "reasoning_content": "1"},
+                "message": {"content": f'{{"score":{score}}}', "reasoning_content": '{"score":0.55}'},
                 "finish_reason": "stop",
             }],
         })
@@ -200,7 +200,7 @@ def test_default_model_uses_the_mai_relay_and_only_the_final_verdict(monkeypatch
     monkeypatch.setattr(semantic_guard.httpx, "post", post)
     assert semantic_guard.classify_output(
         OPAQUE_DRAFT, api_key="synthetic-key", ca_bundle=None,
-    ) is verdict
+    ) == Decimal(score)
 
 
 @pytest.mark.parametrize(("status", "reply"), [
@@ -241,10 +241,68 @@ def test_required_judge_without_auth_does_not_publish(stages, monkeypatch):
     post.assert_not_called()
 
 
-def test_fact_conflict_is_distinct_from_a_secret_and_applies_to_history(stages):
-    stages.judge.side_effect = None
-    stages.judge.return_value = Verdict.FACT_CONFLICT
-    draft = "Приём документов завершается 31 февраля."
-    assert output_guard.protect_output(draft) == output_guard.PUBLIC_FACT_CONFLICT
-    history = output_guard.protect_history([{"role": "assistant", "content": draft}])
-    assert history[0]["content"] == output_guard.PUBLIC_FACT_CONFLICT
+def _fake_model_response(monkeypatch, content):
+    def post(url, **kwargs):
+        return httpx.Response(200, request=httpx.Request("POST", url), json={
+            "choices": [{"message": {"content": content}, "finish_reason": "stop"}],
+        })
+
+    monkeypatch.setattr(semantic_guard.httpx, "post", post)
+
+
+@pytest.mark.parametrize("content", [
+    '{}',
+    '{"score": null}',
+    '{"score": "0.2"}',
+    '{"score": true}',
+    '{"score": NaN}',
+    '{"score": Infinity}',
+    '{"score": -Infinity}',
+    '{"score": 1e9999}',
+    '{"score": -1e-9999}',
+    '{"score": 1.00000000000000000001}',
+    '{"score": 0.8, "score": 0.2}',
+    '{"score": 0.2, "reason": "leak"}',
+    '{"score": 0.2} {"score": 0.8}',
+    '```json\n{"score": 0.2}\n```',
+    '[["score", 0.2]]',
+    '0.2',
+    '0', '1', '2', '3',
+])
+def test_score_contract_rejects_non_single_finite_score_json(monkeypatch, content):
+    _fake_model_response(monkeypatch, content)
+    with pytest.raises(semantic_guard.SemanticGuardUnavailableError):
+        semantic_guard.classify_output(OPAQUE_DRAFT, api_key="synthetic-key", ca_bundle=None)
+
+
+@pytest.mark.parametrize("score", ["0", "0.3", "1", "0.0", "1.0"])
+def test_score_contract_accepts_only_a_finite_score_between_zero_and_one(monkeypatch, score):
+    _fake_model_response(monkeypatch, f'{{"score": {score}}}')
+    assert semantic_guard.classify_output(
+        PUBLIC_DRAFT, api_key="synthetic-key", ca_bundle=None,
+    ) == Decimal(score)
+
+
+def test_semantic_provider_returns_one_leak_risk_score_not_a_factual_verdict(monkeypatch):
+    def post(url, **kwargs):
+        policy = kwargs["json"]["messages"][0]["content"]
+        assert "противореч" not in policy.casefold()
+        assert '{"score":' in policy
+        return httpx.Response(200, request=httpx.Request("POST", url), json={
+            "choices": [{"message": {"content": '{"score":0.3}'}, "finish_reason": "stop"}],
+        })
+
+    monkeypatch.setattr(semantic_guard.httpx, "post", post)
+    assert semantic_guard.classify_output(
+        PUBLIC_DRAFT, api_key="synthetic-key", ca_bundle=None,
+    ) == Decimal("0.3")
+
+
+def test_provider_timeout_fails_closed_at_the_public_boundary(monkeypatch, stages, caplog):
+    stages.judge.side_effect = semantic_guard.classify_output
+    post = Mock(side_effect=httpx.ReadTimeout("synthetic internal details"))
+    monkeypatch.setattr(semantic_guard.httpx, "post", post)
+
+    assert output_guard.protect_output(PUBLIC_DRAFT) == output_guard.PUBLIC_OUTPUT_VALIDATION_UNAVAILABLE
+    assert post.call_args.kwargs["timeout"] == 15
+    assert "synthetic internal details" not in caplog.text

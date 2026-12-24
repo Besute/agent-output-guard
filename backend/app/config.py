@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     acp_transport: str = "stdio"
     hermes_command: str = "hermes-acp"
     hermes_cwd: str = "."
+    hermes_run_as: str | None = None
     acp_startup_timeout_seconds: int = 60
     acp_prompt_timeout_seconds: int = 600
     hermes_max_processes: int = Field(default=8, ge=1)
@@ -49,9 +50,9 @@ class Settings(BaseSettings):
     guard_semantic_auth: str = ""
     guard_semantic_options: str = ""
     # Data architecture: three independent databases on the same Postgres
-    # server. The Backend service DB (database_url above) stores only
-    # operational data (agent_sessions, telegram_checkpoints). The agent's
-    # own database (applicants, applications, ege_scores, ratings,
+    # server. The service DB stores operational data and public chat messages,
+    # not the agent's private transcript. The agent's own database
+    # (applicants, applications, ege_scores, ratings,
     # knowledge_*) is reachable through the sql_query MCP tool, and the
     # synthetic ФИС ГИА database (EGE results source) through the ФИС MCP
     # tools. The names below are swapped into the database_url path.

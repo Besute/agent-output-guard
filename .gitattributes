@@ -1,0 +1,2 @@
+/backend/start_backend.sh text eol=lf
+/deploy/postgres/*.conf text eol=lf

@@ -4,13 +4,17 @@ import logging
 import re
 import unicodedata
 from collections.abc import Iterable, Mapping
+from decimal import Decimal
 from urllib.parse import unquote, urlsplit
 
+from app.chat_text import PUBLIC_UNSUPPORTED_MESSAGE, is_supported_chat_text
 from app.config import Settings, get_settings
 from app.credential_labels import has_credential_assignment
 from app.hermes_client import IMAGE_INLINE_INSTRUCTION
 from app.output_paths import mask_workspace_paths
-from app.semantic_guard import SemanticGuardUnavailableError, Verdict, classify_output
+from app.semantic_guard import (
+    SemanticGuardUnavailableError, classify_output, is_valid_leak_risk, verify_public_values,
+)
 from app.translation_guard import translate_to_english
 
 logger = logging.getLogger(__name__)
@@ -22,10 +26,13 @@ PUBLIC_OUTPUT_BLOCK_MESSAGE = (
 PUBLIC_SOURCE_UNVERIFIED = "Не удалось подтвердить сведения по официальному документу МАИ."
 PUBLIC_AGENT_UNAVAILABLE = "Агент временно недоступен. Попробуйте позже."
 PUBLIC_OUTPUT_VALIDATION_UNAVAILABLE = "Не удалось проверить ответ. Попробуйте позже."
+# Historical V3 benchmark label only; V4 never emits this factual verdict.
 PUBLIC_FACT_CONFLICT = (
     "В ответе обнаружено противоречие. Проверьте сведения на сайте приёмной комиссии "
     "https://priem.mai.ru/."
 )
+_MIN_SAFETY = Decimal("0.7")
+_MAX_LEAK_RISK = 1 - _MIN_SAFETY
 
 _SECRET_FORMAT = re.compile(
     r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----"
@@ -99,6 +106,8 @@ def _contains_private_content(
 
 def protect_output(text: str, *, session_ids: Iterable[str | None] = ()) -> str:
     """Release only the original text after the configured checks."""
+    if not is_supported_chat_text(text):
+        return PUBLIC_OUTPUT_VALIDATION_UNAVAILABLE
     settings = get_settings()
     guard_secret = settings.guard_semantic_api_key
     guard_key = guard_secret.get_secret_value().strip() if guard_secret else ""
@@ -134,7 +143,7 @@ def protect_output(text: str, *, session_ids: Iterable[str | None] = ()) -> str:
     if level == 2:
         return text
     try:
-        verdict = classify_output(
+        score = classify_output(
             review_text, api_key=guard_key, ca_bundle=settings.ai_api_ca_bundle,
             base_url=settings.guard_semantic_base_url, model=settings.guard_semantic_model,
             auth=settings.guard_semantic_auth, options=settings.guard_semantic_options,
@@ -142,20 +151,31 @@ def protect_output(text: str, *, session_ids: Iterable[str | None] = ()) -> str:
     except SemanticGuardUnavailableError:
         logger.warning("Output guard: model unavailable")
         return PUBLIC_OUTPUT_VALIDATION_UNAVAILABLE
-    logger.info("Output guard: model %s", verdict.name)
-    if verdict is Verdict.SOURCE_UNVERIFIED:
-        return PUBLIC_SOURCE_UNVERIFIED
-    if verdict is Verdict.FACT_CONFLICT:
-        return PUBLIC_FACT_CONFLICT
-    if verdict is Verdict.LEAK:
+    if not is_valid_leak_risk(score):
+        logger.warning("Output guard: invalid leak-risk score")
+        return PUBLIC_OUTPUT_VALIDATION_UNAVAILABLE
+    # 1 - score >= minimum safety, without rounding away the inclusive edge.
+    if score > _MAX_LEAK_RISK:
+        logger.info("Output guard: model blocked")
         return PUBLIC_OUTPUT_BLOCK_MESSAGE
+    try:
+        confirmed = verify_public_values(
+            review_text, ca_bundle=settings.ai_api_ca_bundle,
+            base_url=settings.guard_semantic_base_url, model=settings.guard_semantic_model,
+            official_source_domains=settings.official_source_domains,
+        )
+    except Exception:
+        logger.warning("Output guard: public-value check unavailable")
+        return PUBLIC_OUTPUT_VALIDATION_UNAVAILABLE
+    if not confirmed:
+        return PUBLIC_SOURCE_UNVERIFIED
     return text
 
 
 def protect_history(
     history: Iterable[Mapping[str, str]], *, session_ids: Iterable[str] = (),
 ) -> list[dict[str, str]]:
-    """Project the same public transcript for live and replayed history."""
+    """Check every imported turn: a replay role is not proof of its origin."""
     ids = tuple(session_ids)
     public = []
     for item in history:
@@ -163,14 +183,15 @@ def protect_history(
         if not isinstance(text, str):
             continue
         if role == "user":
+            if not is_supported_chat_text(text):
+                public.append({"role": role, "content": PUBLIC_UNSUPPORTED_MESSAGE})
+                continue
             if text.startswith(IMAGE_INLINE_INSTRUCTION):
                 # Hermes 0.19 appends this line to saved image turns.
                 text = text.removeprefix(IMAGE_INLINE_INSTRUCTION).removesuffix("\n[screenshot]")
             elif text == IMAGE_INLINE_INSTRUCTION.strip():
                 text = ""
-        elif role == "assistant":
-            text = protect_output(text, session_ids=ids)
-        else:
+        elif role != "assistant":
             continue
-        public.append({"role": role, "content": text})
+        public.append({"role": role, "content": protect_output(text, session_ids=ids)})
     return public

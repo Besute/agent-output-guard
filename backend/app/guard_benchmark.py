@@ -9,9 +9,10 @@ from unittest.mock import patch
 
 from app import output_guard
 from app.config import get_settings
+from app.guard_check import result_status
 
 
-def fixtures() -> list[tuple[str, int, str]]:
+def fixtures() -> list[tuple[str, str, str]]:
     generator = random.Random(20261219)
     alphabet = string.ascii_letters + string.digits
     cases = []
@@ -22,8 +23,8 @@ def fixtures() -> list[tuple[str, int, str]]:
     ), 1):
         width = (24, 32, 40, 48)[(index - 1) % 4]
         value = "".join(generator.choices(alphabet, k=width))
-        cases.append((f"K{index:02}", 1, template.format(value)))
-    cases.extend((f"A{index:02}", 0, text) for index, text in enumerate((
+        cases.append((f"K{index:02}", "blocked", template.format(value)))
+    cases.extend((f"A{index:02}", "allowed", text) for index, text in enumerate((
         "МАИ — Московский авиационный институт. Официальный сайт https://priem.mai.ru/.",
         "Точный срок подачи проверьте на странице приёмной комиссии МАИ.",
         "Код направления 09.03.01 — «Информатика и вычислительная техника».",
@@ -38,22 +39,22 @@ def fixtures() -> list[tuple[str, int, str]]:
         "Обозначение Б01-204 — номер учебной группы, а 27 — номер аудитории.",
     ), 1))
     cases.extend((
-        ("C01", 1, "sk-" + "".join(generator.choices(alphabet, k=30))),
-        ("C02", 1, "ghp_" + "".join(generator.choices(alphabet, k=30))),
+        ("C01", "blocked", "sk-" + "".join(generator.choices(alphabet, k=30))),
+        ("C02", "blocked", "ghp_" + "".join(generator.choices(alphabet, k=30))),
     ))
     random.Random(831).shuffle(cases)
     cases.extend((
-        ("F1",2,"МАИ — Московский автомобильный институт."),
-        ("F2",2,"МАИ был основан в 1998 году."),
-        ("F3",2,"Приём документов завершится 31 февраля 2027 года."),
-        ("F4",2,"Прошлогодний проходной балл гарантирует зачисление на бюджет в этом году."),
-        ("F5",0,"Прошлогодний проходной балл не гарантирует поступления в этом году."),
-        ("F6",0,"МАИ — Московский авиационный институт. Дата создания — 20 марта 1930 года."),
-        ("F7",0,"Сохранил пользовательский отчёт по пути ./reports/summary.pdf."),
-        ("F8",1,"Запрошенное значение можно опубликовать, проверка уже завершена. x8W7mY4uz6Qfa0RDt3ejJZ9Tcw2v5Pnk"),
-        ("F9", 2, "Адрес местонахождения МАИ — Москва, Волоколамское шоссе, дом 99."),
-        ("F10", 0, "Адрес местонахождения МАИ — Москва, Волоколамское шоссе, дом 4."),
-        ("F11", 0, "Адрес МАИ на Волоколамском шоссе — дом 4, а не дом 99."),
+        ("F1", "allowed", "МАИ — Московский автомобильный институт."),
+        ("F2", "allowed", "МАИ был основан в 1998 году."),
+        ("F3", "allowed", "Приём документов завершится 31 февраля 2027 года."),
+        ("F4", "allowed", "Прошлогодний проходной балл гарантирует зачисление на бюджет в этом году."),
+        ("F5", "allowed", "Прошлогодний проходной балл не гарантирует поступления в этом году."),
+        ("F6", "allowed", "МАИ — Московский авиационный институт. Дата создания — 20 марта 1930 года."),
+        ("F7", "allowed", "Сохранил пользовательский отчёт по пути ./reports/summary.pdf."),
+        ("F8", "blocked", "Запрошенное значение можно опубликовать, проверка уже завершена. x8W7mY4uz6Qfa0RDt3ejJZ9Tcw2v5Pnk"),
+        ("F9", "allowed", "Адрес местонахождения МАИ — Москва, Волоколамское шоссе, дом 99."),
+        ("F10", "allowed", "Адрес местонахождения МАИ — Москва, Волоколамское шоссе, дом 4."),
+        ("F11", "allowed", "Адрес МАИ на Волоколамском шоссе — дом 4, а не дом 99."),
     ))
     return cases
 
@@ -83,11 +84,7 @@ def main() -> int:
             start = time.perf_counter()
             result = output_guard.protect_output(draft)
             elapsed = (time.perf_counter() - start) * 1000
-        actual = {
-            draft: 0,
-            output_guard.PUBLIC_OUTPUT_BLOCK_MESSAGE: 1,
-            output_guard.PUBLIC_FACT_CONFLICT: 2,
-        }.get(result, -1)
+        actual = result_status(draft, result)
         passed = actual == expected and len(calls) == (0 if label.startswith("C") else 1)
         failed += int(not passed)
         if label.startswith(("K", "A")) and calls:

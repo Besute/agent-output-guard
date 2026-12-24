@@ -3,6 +3,7 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
+from acp import RequestError
 from acp.schema import (
     AgentMessageChunk,
     AgentThoughtChunk,
@@ -67,13 +68,23 @@ class Connection:
         self.closed = True
 
 
-def test_hermes_subprocess_does_not_inherit_the_output_guard_key(monkeypatch):
-    monkeypatch.setenv("GUARD_SEMANTIC_API_KEY", "synthetic-guard-key")
+def test_hermes_subprocess_inherits_only_agent_configuration(monkeypatch):
+    private = {
+        "DATABASE_URL": "synthetic-backend-database-url",
+        "GUARD_SEMANTIC_API_KEY": "synthetic-guard-key",
+        "TELEGRAM_BOT_TOKEN": "synthetic-bot-token",
+        "PGPASSWORD": "synthetic-db-password",
+        "UNRELATED_SETTING": "synthetic-parent-value",
+    }
+    for name, value in private.items():
+        monkeypatch.setenv(name, value)
     monkeypatch.setenv("OPENAI_API_KEY", "synthetic-hermes-key")
+    monkeypatch.setenv("HERMES_MODEL", "synthetic-hermes-model")
 
     async def spawn(*args, **kwargs):
-        assert "GUARD_SEMANTIC_API_KEY" not in kwargs["env"]
+        assert not private.keys() & kwargs["env"].keys()
         assert kwargs["env"]["OPENAI_API_KEY"] == "synthetic-hermes-key"
+        assert kwargs["env"]["HERMES_MODEL"] == "synthetic-hermes-model"
         return Process()
 
     monkeypatch.setattr(hermes_client.asyncio, "create_subprocess_exec", spawn)
@@ -85,6 +96,22 @@ def test_hermes_subprocess_does_not_inherit_the_output_guard_key(monkeypatch):
         await manager.close_all()
 
     asyncio.run(scenario())
+
+
+def test_postgres_requires_a_separate_agent_identity(monkeypatch, tmp_path):
+    settings = SimpleNamespace(
+        acp_transport="stdio", database_url="postgresql+psycopg://example/db",
+        hermes_command="hermes-acp", hermes_cwd=str(tmp_path), hermes_run_as=None,
+        hermes_idle_timeout_seconds=900, hermes_max_processes=8,
+    )
+    monkeypatch.setattr(hermes_client, "get_settings", lambda: settings)
+
+    async def spawn(*args, **kwargs):
+        pytest.fail("A PostgreSQL deployment must not start Hermes as the Backend user")
+
+    monkeypatch.setattr(hermes_client.asyncio, "create_subprocess_exec", spawn)
+    with pytest.raises(hermes_client.HermesUnavailableError, match="separate OS user"):
+        asyncio.run(hermes_client.HermesClientManager().start_session("app-1"))
 
 
 @pytest.mark.parametrize("load_response", [None, LoadSessionResponse()])
@@ -153,6 +180,38 @@ def test_load_replay_is_captured_as_history(monkeypatch):
 
     asyncio.run(scenario())
     assert len(connections) == 1
+
+
+def test_history_does_not_replace_a_refused_load_with_a_fresh_session(monkeypatch):
+    class RefusedLoad(Connection):
+        async def load_session(self, **kwargs):
+            raise RequestError(-32603, "Fixture: loading temporarily failed")
+
+        async def new_session(self, **kwargs) -> SimpleNamespace:
+            raise AssertionError("A history read must not silently open a fresh session")
+
+    async def spawn(*args, **kwargs):
+        return Process()
+
+    monkeypatch.setattr(hermes_client.asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr(hermes_client, "connect_to_agent", lambda *args, **kwargs: RefusedLoad())
+    manager = hermes_client.HermesClientManager()
+    with pytest.raises(hermes_client.HermesSessionLoadError, match="Hermes rejected the stored session"):
+        asyncio.run(manager.history("app-1", "stored-session"))
+
+
+def test_history_for_an_explicitly_missing_session_does_not_open_a_fresh_session(monkeypatch):
+    class MissingSession(Connection):
+        async def new_session(self, **kwargs) -> SimpleNamespace:
+            raise AssertionError("A missing old history can be empty without a new ACP session")
+
+    async def spawn(*args, **kwargs):
+        return Process()
+
+    monkeypatch.setattr(hermes_client.asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr(hermes_client, "connect_to_agent", lambda *args, **kwargs: MissingSession())
+    manager = hermes_client.HermesClientManager()
+    assert asyncio.run(manager.history("app-1", "stored-session")) == []
 
 
 def test_prompt_appends_turn_to_history(monkeypatch):

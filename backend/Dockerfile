@@ -17,17 +17,19 @@ RUN pip install --no-cache-dir --no-build-isolation ".[hermes]" && pip check
 COPY scripts ./scripts
 RUN python scripts/fetch_guard_translation.py /app/guard-models
 
-# Container Hermes home: model/provider config + the custom-provider override
-# (MAI relay reasoning fix). No secrets — the key arrives via the OPENAI_API_KEY
-# env var (compose). Without this the in-container hermes-acp falls back to the
-# default openrouter provider and every model call fails.
-COPY hermes-profile /root/.hermes
+# Hermes has a different Linux identity and writable workspace from Backend.
+RUN command -v setpriv >/dev/null \
+    && groupadd --gid 20001 mai_hermes \
+    && useradd --uid 20001 --gid mai_hermes --no-log-init --create-home --shell /bin/sh mai_hermes \
+    && install -d -m 0700 -o mai_hermes -g mai_hermes /workspace /home/mai_hermes/.hermes
+COPY --chown=mai_hermes:mai_hermes hermes-profile /home/mai_hermes/.hermes
 
 COPY app ./app
 COPY alembic ./alembic
 COPY fixtures ./fixtures
 COPY alembic.ini .
+COPY start_backend.sh .
 
 EXPOSE 8000
 
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["sh", "/app/start_backend.sh"]

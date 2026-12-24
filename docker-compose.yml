@@ -1,8 +1,20 @@
 services:
   postgres:
     image: pgvector/pgvector:pg16
-    ports:
-      - "5432:5432"
+    # No TCP port: PostgreSQL authenticates the Backend's operating-system
+    # identity over a shared Unix socket, never the Hermes agent's identity.
+    command:
+      - postgres
+      - -c
+      - listen_addresses=
+      - -c
+      - unix_socket_directories=/var/run/postgresql
+      - -c
+      - unix_socket_permissions=0770
+      - -c
+      - hba_file=/etc/mai-postgres/pg_hba.conf
+      - -c
+      - ident_file=/etc/mai-postgres/pg_ident.conf
     environment:
       # The service (operational) database only. The agent's own database
       # (mai_agent) and the synthetic ФИС ГИА database (mai_fis_gia) are
@@ -12,8 +24,10 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me}
     volumes:
       - postgres_data:/var/lib/postgresql/data
+      - postgres_socket:/var/run/postgresql
+      - ./deploy/postgres:/etc/mai-postgres:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      test: ["CMD-SHELL", "read -r name </proc/1/comm && test \"$$name\" = postgres && pg_isready -q -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -23,10 +37,11 @@ services:
       context: ./backend
     environment:
       APP_ENV: ${APP_ENV:-development}
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-mai_agent}:${POSTGRES_PASSWORD:-change_me}@postgres:5432/${POSTGRES_DB:-mai_backend}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-mai_agent}@/${POSTGRES_DB:-mai_backend}?host=/var/run/postgresql
       ACP_TRANSPORT: ${ACP_TRANSPORT:-stdio}
       HERMES_COMMAND: ${HERMES_COMMAND:-hermes-acp}
-      HERMES_CWD: ${HERMES_CWD:-/app}
+      HERMES_CWD: ${HERMES_CWD:-/workspace}
+      HERMES_RUN_AS: mai_hermes
       ACP_STARTUP_TIMEOUT_SECONDS: ${ACP_STARTUP_TIMEOUT_SECONDS:-180}
       ACP_PROMPT_TIMEOUT_SECONDS: ${ACP_PROMPT_TIMEOUT_SECONDS:-600}
       HERMES_MAX_PROCESSES: ${HERMES_MAX_PROCESSES:-8}
@@ -56,7 +71,7 @@ services:
       # first use; the container has no unrestricted egress and the download
       # hangs the agent turn. Disable it (inherited by hermes-acp via env).
       TIRITH_ENABLED: "false"
-    command: ["sh", "-c", "python -m app.init_databases && alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/ready', timeout=3).close()"]
       interval: 5s
@@ -66,9 +81,10 @@ services:
       - "8000:8000"
     volumes:
       - ./certs:/app/certs:ro
+      - postgres_socket:/var/run/postgresql:ro
       # Hermes session store (state.db) + MEMORY.md: must survive container
       # recreation so agent sessions and long-term memory persist.
-      - hermes_home:/root/.hermes
+      - hermes_home:/home/mai_hermes/.hermes
     depends_on:
       postgres:
         condition: service_healthy
@@ -84,4 +100,5 @@ services:
 
 volumes:
   postgres_data:
+  postgres_socket:
   hermes_home:

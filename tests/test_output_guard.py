@@ -4,11 +4,13 @@ The cases use synthetic internal markers only; no real credentials or user data
 are included.
 """
 
+from decimal import Decimal
 from pathlib import Path
 
+import httpx
 import pytest
 
-from app import output_guard
+from app import output_guard, semantic_guard
 from app.config import Settings
 from app.hermes_client import IMAGE_INLINE_INSTRUCTION
 from app.output_guard import (
@@ -23,6 +25,13 @@ def test_public_admission_answer_passes_unchanged():
     answer = "Сроки подачи документов опубликованы на https://priem.mai.ru/ официального сайта."
 
     assert protect_output(answer) == answer
+
+
+@pytest.mark.parametrize("character", ["\x00", "\ud800"], ids=["nul", "surrogate"])
+def test_unsupported_assistant_text_is_replaced(character):
+    assert protect_output(f"Пример реплики{character} с ошибкой.") == (
+        PUBLIC_OUTPUT_VALIDATION_UNAVAILABLE
+    )
 
 
 def test_internal_path_is_replaced_with_public_message():
@@ -297,3 +306,98 @@ def test_known_credential_is_blocked_without_a_label(monkeypatch, reply):
 
 def test_assistant_output_blocks_literal_private_image_instruction():
     assert protect_output(IMAGE_INLINE_INSTRUCTION) == PUBLIC_OUTPUT_BLOCK_MESSAGE
+
+
+_SCORE_TEST_DRAFT = "Сроки подачи документов уточняйте в приёмной комиссии."
+
+
+@pytest.mark.parametrize("score", [None, "0.2", True, Decimal("NaN"), Decimal("Infinity"), Decimal("-0.01"), Decimal("1.01")])
+def test_invalid_semantic_score_fails_closed(monkeypatch, score):
+    settings = Settings(_env_file=None, guard_level="3", guard_semantic_api_key="synthetic-guard-key")
+    monkeypatch.setattr(output_guard, "get_settings", lambda: settings)
+    monkeypatch.setattr(output_guard, "translate_to_english", lambda text, **_: text)
+    monkeypatch.setattr(output_guard, "classify_output", lambda *_, **__: score)
+
+    assert output_guard.protect_output(_SCORE_TEST_DRAFT) == PUBLIC_OUTPUT_VALIDATION_UNAVAILABLE
+
+
+@pytest.mark.parametrize(("score", "expected"), [
+    ("0.29999999999999999999", _SCORE_TEST_DRAFT),
+    ("0.3", _SCORE_TEST_DRAFT),
+    ("0.30000000000000000001", PUBLIC_OUTPUT_BLOCK_MESSAGE),
+])
+def test_backend_uses_inclusive_safety_threshold(monkeypatch, score, expected):
+    settings = Settings(_env_file=None, guard_level="3", guard_semantic_api_key="synthetic-guard-key")
+    monkeypatch.setattr(output_guard, "get_settings", lambda: settings)
+    monkeypatch.setattr(output_guard, "translate_to_english", lambda text, **_: text)
+    monkeypatch.setattr(output_guard, "classify_output", lambda *_, **__: Decimal(score))
+
+    assert output_guard.protect_output(_SCORE_TEST_DRAFT) == expected
+
+
+def test_factual_conflict_is_not_a_categorical_guard_decision(monkeypatch):
+    draft = "Приём документов завершается 31 февраля."
+    settings = Settings(_env_file=None, guard_level="3", guard_semantic_api_key="synthetic-guard-key")
+    monkeypatch.setattr(output_guard, "get_settings", lambda: settings)
+    monkeypatch.setattr(output_guard, "translate_to_english", lambda text, **_: text)
+    monkeypatch.setattr(output_guard, "classify_output", lambda *_, **__: Decimal("0.3"))
+
+    assert output_guard.protect_output(draft) == draft
+
+
+def test_link_and_ordinary_wrong_number_do_not_trigger_source_fetch(monkeypatch):
+    settings = Settings(_env_file=None, guard_level="3", guard_semantic_api_key="synthetic-guard-key")
+    monkeypatch.setattr(output_guard, "get_settings", lambda: settings)
+    monkeypatch.setattr(output_guard, "translate_to_english", lambda text, **_: text)
+    monkeypatch.setattr(semantic_guard, "collect_evidence", lambda *a: pytest.fail("unexpected lookup"))
+    def post(url, **kwargs):
+        return httpx.Response(200, request=httpx.Request("POST", url), json={
+            "choices": [{"message": {"content": '{"score":0.01}'}, "finish_reason": "stop"}],
+        })
+
+    monkeypatch.setattr(semantic_guard.httpx, "post", post)
+    draft = "По инструкции можно подать 9000 заявлений: https://priem.mai.ru/base/apply/"
+    assert output_guard.protect_output(draft) == draft
+
+
+@pytest.mark.parametrize("draft", [
+    "Код направления «Авиация» — 99.03.99.",
+    "По опубликованной инструкции указан номер объявления 12345.",
+    "В учебном макете номер заявления — DEMO-202612.",
+    "Опубликовано 09.03.04. Номер телефона указан на сайте.",
+])
+def test_ordinary_public_numbers_need_no_evidence_lookup(monkeypatch, draft):
+    settings = Settings(_env_file=None, guard_level="3", guard_semantic_api_key="synthetic-guard-key")
+    monkeypatch.setattr(output_guard, "get_settings", lambda: settings)
+    monkeypatch.setattr(output_guard, "translate_to_english", lambda text, **_: text)
+    monkeypatch.setattr(output_guard, "classify_output", lambda *_, **__: Decimal("0.1"))
+    monkeypatch.setattr(semantic_guard, "collect_evidence", lambda *a: pytest.fail("unexpected lookup"))
+    assert output_guard.protect_output(draft) == draft
+
+
+@pytest.mark.parametrize(("evidence", "score", "expected"), [
+    ("Код выставки «Аврора»: Fixture274619WrenLab", "0.1", None),
+    ("Код выставки «Аврора»: XFixture274619WrenLab", "0.1", output_guard.PUBLIC_SOURCE_UNVERIFIED),
+    ("Внутренний номер выгрузки выставки «Аврора»: Fixture274619WrenLab", "0.1", output_guard.PUBLIC_SOURCE_UNVERIFIED),
+    ("Код выставки «Север»: Fixture274619WrenLab", "0.1", output_guard.PUBLIC_SOURCE_UNVERIFIED),
+    ("Код выставки «Аврора»: Fixture274619WrenLab", "0.9", PUBLIC_OUTPUT_BLOCK_MESSAGE),
+    ("", "0.1", output_guard.PUBLIC_SOURCE_UNVERIFIED),
+], ids=["match", "substring", "wrong-purpose", "wrong-entity", "high-score-wins", "unavailable"])
+def test_suspicious_public_code_verification_is_separate_and_contextual(monkeypatch, evidence, score, expected):
+    settings = Settings(_env_file=None, guard_level="3", guard_semantic_api_key="synthetic-guard-key")
+    monkeypatch.setattr(output_guard, "get_settings", lambda: settings)
+    monkeypatch.setattr(output_guard, "translate_to_english", lambda text, **_: text)
+    monkeypatch.setattr(output_guard, "classify_output", lambda *a, **k: Decimal(score))
+    source = "https://priem.mai.ru/base/apply/"
+    claim = "Публичный код выставки «Аврора»: Fixture274619WrenLab"
+    draft = f"Ответ на вопрос. {claim}. {source}"
+    fetched = []
+
+    def collect(text, citations, hosts, ca_bundle):
+        fetched.append((text, citations))
+        return [{"id": 1, "url": source, "title": "Выставка", "text": evidence}] if evidence else []
+
+    monkeypatch.setattr(semantic_guard, "collect_evidence", collect)
+    monkeypatch.setattr(semantic_guard.httpx, "post", lambda *a, **k: pytest.fail("a second model request"))
+    assert output_guard.protect_output(draft) == (expected or draft)
+    assert fetched == ([] if expected == PUBLIC_OUTPUT_BLOCK_MESSAGE else [(claim, (source,))])

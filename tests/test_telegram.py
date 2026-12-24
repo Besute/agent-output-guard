@@ -11,6 +11,7 @@ from app.hermes_client import hermes_manager, IMAGE_INLINE_INSTRUCTION
 from app import telegram_service as tg_module
 from app.models import AgentSession
 from app.db import SessionLocal
+from app.public_history import read_public_history
 
 
 class FakeBotAPI:
@@ -160,6 +161,72 @@ def test_photo_goes_to_hermes_with_image_blocks(client, monkeypatch):
     assert base64.b64decode(content_blocks["data"]) == fake.file_content
 
 
+@pytest.mark.parametrize("text", [" \tПривет, МАИ\n ", " \t "])
+def test_telegram_history_preserves_original_text(client, monkeypatch, text):
+    import asyncio
+
+    state = _mock_hermes(monkeypatch)
+    fake = FakeBotAPI()
+    _install_fake_bot(monkeypatch, fake)
+    asyncio.run(tg_module.telegram_service._handle_update("token", _update(1, 42, text)))
+
+    sessions = _telegram_sessions(42)
+    assert len(sessions) == 1
+    with SessionLocal() as db:
+        assert read_public_history(db, sessions[0].id) == [
+            {"role": "user", "content": text},
+            {"role": "assistant", "content": "отвечу"},
+        ]
+    assert state["prompts"][0][2] == text
+    assert fake.sent == ["отвечу"]
+
+
+@pytest.mark.parametrize("caption", [" \tЧто на фото?\n ", " \t ", None])
+def test_telegram_history_preserves_caption_without_image_instruction(client, monkeypatch, caption):
+    import asyncio
+
+    state = _mock_hermes(monkeypatch)
+    fake = FakeBotAPI(file_content=b"fixture-png")
+    _install_fake_bot(monkeypatch, fake)
+    update = _update(1, 42, photos=True)
+    if caption is not None:
+        update["message"]["caption"] = caption
+    asyncio.run(tg_module.telegram_service._handle_update("token", update))
+
+    session = _telegram_sessions(42)[0]
+    with SessionLocal() as db:
+        assert read_public_history(db, session.id) == [
+            {"role": "user", "content": caption or ""},
+            {"role": "assistant", "content": "отвечу"},
+        ]
+    expected_prompt = caption or "Проанализируй прикрепленное изображение."
+    assert state["prompts"][0][2] == IMAGE_INLINE_INSTRUCTION + expected_prompt
+    assert fake.sent == ["отвечу"]
+
+
+@pytest.mark.parametrize(("field", "text"), [
+    ("text", "fixture\x00question"),
+    ("text", " /start\x00 "),
+    ("caption", "fixture\x00caption"),
+    ("caption", "fixture\ud800caption"),
+], ids=["text", "command", "caption", "surrogate"])
+def test_telegram_unsupported_text_is_rejected_before_hermes(client, monkeypatch, field, text):
+    import asyncio
+
+    state = _mock_hermes(monkeypatch)
+    fake = FakeBotAPI(file_content=b"fixture-png")
+    _install_fake_bot(monkeypatch, fake)
+    update = _update(1, 42, photos=field == "caption")
+    update["message"][field] = text
+    asyncio.run(tg_module.telegram_service._handle_update("token", update))
+
+    assert state["started"] == []
+    assert state["prompts"] == []
+    assert _telegram_sessions(42) == []
+    assert [method for method, _ in fake.calls] == ["sendMessage"]
+    assert fake.sent == ["Сообщение содержит неподдерживаемые символы."]
+
+
 def test_telegram_filters_assembled_reply_before_sending_any_part(client, monkeypatch):
     import asyncio
 
@@ -179,6 +246,30 @@ def test_telegram_filters_assembled_reply_before_sending_any_part(client, monkey
     ]
 
 
+@pytest.mark.parametrize("character", ["\x00", "\ud800"], ids=["nul", "surrogate"])
+def test_telegram_unsupported_reply_is_delivered_and_saved_as_safe_notice(client, monkeypatch, character):
+    import asyncio
+
+    from app.output_guard import PUBLIC_OUTPUT_VALIDATION_UNAVAILABLE
+
+    _mock_hermes(monkeypatch)
+    fake = FakeBotAPI()
+    _install_fake_bot(monkeypatch, fake)
+
+    async def prompt(public_id, private_id, text, content_blocks=None):
+        return f"Пример реплики{character} с ошибкой.", private_id
+
+    monkeypatch.setattr(hermes_manager, "prompt", prompt)
+    asyncio.run(tg_module.telegram_service._handle_update("token", _update(1, 42, "Учебный вопрос")))
+    assert fake.sent == [PUBLIC_OUTPUT_VALIDATION_UNAVAILABLE]
+    session = _telegram_sessions(42)[0]
+    with SessionLocal() as db:
+        assert read_public_history(db, session.id) == [
+            {"role": "user", "content": "Учебный вопрос"},
+            {"role": "assistant", "content": PUBLIC_OUTPUT_VALIDATION_UNAVAILABLE},
+        ]
+
+
 def test_telegram_long_public_reply_is_delivered_unchanged(client, monkeypatch):
     import asyncio
 
@@ -196,6 +287,186 @@ def test_telegram_long_public_reply_is_delivered_unchanged(client, monkeypatch):
     assert len(fake.sent) > 1
     assert all(len(part) <= 4000 for part in fake.sent)
     assert "".join(fake.sent) == reply
+
+
+def test_telegram_history_stores_exact_guard_result_and_new_clears_it(client, monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from app.output_guard import PUBLIC_OUTPUT_BLOCK_MESSAGE
+
+    _mock_hermes(monkeypatch, hermes_session_id="fixture-telegram-private-session")
+    fake = FakeBotAPI()
+    _install_fake_bot(monkeypatch, fake)
+    history = AsyncMock(side_effect=AssertionError("Published history must not reload Hermes"))
+    monkeypatch.setattr(hermes_manager, "history", history)
+
+    async def prompt(public_id, private_id, text, content_blocks=None):
+        return f"Служебное значение: {private_id}", private_id
+
+    monkeypatch.setattr(hermes_manager, "prompt", prompt)
+    service = tg_module.telegram_service
+    asyncio.run(service._handle_update("token", _update(1, 42, "Учебный вопрос")))
+    assert fake.sent == [PUBLIC_OUTPUT_BLOCK_MESSAGE]
+    session = _telegram_sessions(42)[0]
+    with SessionLocal() as db:
+        assert read_public_history(db, session.id) == [
+            {"role": "user", "content": "Учебный вопрос"},
+            {"role": "assistant", "content": fake.sent[0]},
+        ]
+    asyncio.run(service._handle_update("token", _update(2, 42, " \t/new\n ")))
+    with SessionLocal() as db:
+        assert read_public_history(db, session.id) == []
+    history.assert_not_called()
+
+
+def test_telegram_history_survives_db_outage_after_send_without_redelivery(client, monkeypatch):
+    import asyncio
+
+    from sqlalchemy.exc import OperationalError
+    from app.telegram_checkpoint import read_checkpoint
+
+    state = _mock_hermes(monkeypatch)
+    fake = FakeBotAPI()
+    update = _update(1, 42, " \tОбычный вопрос\n ")
+
+    def unavailable_db():
+        raise OperationalError(None, None, OSError("private fixture diagnostic"))
+
+    async def send_then_disconnect(token, method, payload):
+        reply = await fake.post(token, method, payload)
+        monkeypatch.setattr(tg_module, "SessionLocal", unavailable_db)
+        monkeypatch.setattr(tg_module, "save_checkpoint", lambda *args: unavailable_db())
+        return reply
+
+    service = tg_module.telegram_service
+    monkeypatch.setattr(service, "_post", send_then_disconnect)
+    try:
+        result = asyncio.run(service._process_updates("fixture-bot:token", "fixture-bot", [update], 0, 0))
+    except OperationalError:
+        # Inspect the actual durable state even if the poller hits the outage.
+        result = None
+    session = _telegram_sessions(42)[0]
+    with SessionLocal() as db:
+        assert read_public_history(db, session.id) == [
+            {"role": "user", "content": " \tОбычный вопрос\n "},
+            {"role": "assistant", "content": "отвечу"},
+        ]
+    checkpoint = read_checkpoint("fixture-bot")
+    assert result == checkpoint == (2, 0)
+    restarted = tg_module.TelegramService()
+    monkeypatch.setattr(restarted, "_post", fake.post)
+    asyncio.run(restarted._process_updates("fixture-bot:token", "fixture-bot", [update], *checkpoint))
+    assert fake.sent == ["отвечу"]
+    assert len(state["prompts"]) == 1
+
+
+def test_telegram_does_not_resend_after_partial_delivery(client, monkeypatch, caplog):
+    import asyncio
+
+    from app.telegram_checkpoint import read_checkpoint
+
+    _mock_hermes(monkeypatch)
+    reply = "Подробности о поступлении: https://priem.mai.ru/. " * 120
+    update = _update(1, 42, "Вопрос")
+    fake = FakeBotAPI()
+    send_attempts = []
+
+    async def prompt(public_id, private_id, text, content_blocks=None):
+        return reply, private_id
+
+    async def post(token, method, payload):
+        send_attempts.append(payload["text"])
+        if len(send_attempts) == 2:
+            raise tg_module.httpx.ReadTimeout("private fixture diagnostic")
+        return await fake.post(token, method, payload)
+
+    monkeypatch.setattr(hermes_manager, "prompt", prompt)
+    token, bot_id = "fixture-bot:token", "fixture-bot"
+    for _ in range(2):
+        service = tg_module.TelegramService()
+        monkeypatch.setattr(service, "_post", post)
+        asyncio.run(service._process_updates(token, bot_id, [update], *read_checkpoint(bot_id)))
+
+    assert len(send_attempts) == 2
+    assert fake.sent == send_attempts[:1]
+    assert "".join(send_attempts) == reply
+    assert read_checkpoint(bot_id) == (2, 0)
+    session = _telegram_sessions(42)[0]
+    with SessionLocal() as db:
+        # The checked turn was prepared for publication, not a delivery receipt.
+        assert read_public_history(db, session.id) == [
+            {"role": "user", "content": "Вопрос"},
+            {"role": "assistant", "content": reply},
+        ]
+    assert "private fixture diagnostic" not in caplog.text
+
+
+def test_telegram_retries_pre_send_commit_failure_without_sending_uncommitted_turn(client, monkeypatch):
+    import asyncio
+
+    from sqlalchemy import event
+    from sqlalchemy.exc import OperationalError
+    from app.models import PublicChatMessage
+    from app.telegram_checkpoint import read_checkpoint
+
+    _mock_hermes(monkeypatch)
+    fake = FakeBotAPI()
+    _install_fake_bot(monkeypatch, fake)
+    service = tg_module.telegram_service
+    token, bot_id = "fixture-bot:token", "fixture-bot"
+    update = _update(1, 42, "Вопрос")
+
+    def fail_before_commit(db):
+        if any(isinstance(item, PublicChatMessage) for item in db.new):
+            raise OperationalError(None, None, OSError("private fixture diagnostic"))
+
+    event.listen(SessionLocal, "before_commit", fail_before_commit)
+    try:
+        asyncio.run(service._process_updates(token, bot_id, [update], 0, 0))
+    finally:
+        event.remove(SessionLocal, "before_commit", fail_before_commit)
+
+    assert fake.sent == []
+    session = _telegram_sessions(42)[0]
+    with SessionLocal() as db:
+        assert read_public_history(db, session.id) == []
+    checkpoint = read_checkpoint(bot_id)
+    assert checkpoint == (1, 1)
+    asyncio.run(service._process_updates(token, bot_id, [update], *checkpoint))
+    assert fake.sent == ["отвечу"]
+    assert read_checkpoint(bot_id) == (2, 0)
+    with SessionLocal() as db:
+        assert read_public_history(db, session.id) == [
+            {"role": "user", "content": "Вопрос"},
+            {"role": "assistant", "content": "отвечу"},
+        ]
+
+
+def test_telegram_failed_reset_keeps_old_history_and_closes_uncommitted_session(client, monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    _mock_hermes(monkeypatch)
+    fake = FakeBotAPI()
+    _install_fake_bot(monkeypatch, fake)
+    close = AsyncMock()
+    monkeypatch.setattr(hermes_manager, "close_session", close)
+    service = tg_module.telegram_service
+    asyncio.run(service._handle_update("token", _update(1, 42, "Обычный вопрос")))
+    old = _telegram_sessions(42)[0]
+
+    def failed_commit(db):
+        db.rollback()
+        raise tg_module.PublicHistoryUnavailableError("Не удалось сохранить историю диалога.")
+
+    monkeypatch.setattr(tg_module, "commit_public_history", failed_commit)
+    asyncio.run(service._handle_update("token", _update(2, 42, "/new")))
+    assert fake.sent[-1] == "Не удалось сохранить историю диалога."
+    assert _telegram_sessions(42)[0].hermes_session_id == old.hermes_session_id
+    with SessionLocal() as db:
+        assert read_public_history(db, old.id)[-1] == {"role": "assistant", "content": fake.sent[0]}
+    close.assert_awaited_once_with(str(old.id))
 
 
 @pytest.mark.parametrize("operation,text", [("prompt", "Вопрос"), ("reset_session", "/new")])

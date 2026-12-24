@@ -12,8 +12,9 @@ architecture:
 Web access is NOT an MCP capability: the agent uses its native tools
 (terminal, curl, Python) for the internet.
 
-The Backend service database (agent_sessions, telegram_checkpoints) is NOT
-reachable from any tool below.
+The Backend service database (sessions, published messages and checkpoints)
+is not exposed to these tools. PostgreSQL enforces this for the open SQL tool
+with a separate login restricted to the agent's database.
 
 None of the tools is bound to a user profile: there are no user accounts in
 the system, and the trusted-context header is not sent to the MCP server.

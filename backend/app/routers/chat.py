@@ -1,9 +1,9 @@
 """Chat transport: sessionless, no authentication.
 
-The client identifies itself solely by the session UUID it obtains from
-``POST /chat/sessions`` (web) — or, for Telegram, the backend maps the chat
-id to a session internally. The transcript is owned by Hermes and is served
-back through the ACP ``session/load`` replay.
+The Web client identifies its session by the UUID it obtains from
+``POST /chat/sessions``. Telegram bindings are internal to the bot adapter.
+Hermes owns the agent's context; the Backend persists the public transcript
+after Guard, not the unchecked agent draft.
 """
 
 import base64
@@ -13,16 +13,25 @@ from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, Field
-from sqlalchemy import select
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
+from app.chat_text import PUBLIC_UNSUPPORTED_MESSAGE, is_supported_chat_text
 from app.config import get_settings
 from app.db import get_db
 from app.hermes_client import HermesUnavailableError, hermes_manager, with_image_instruction
 from app.models import AgentSession
-from app.output_guard import PUBLIC_AGENT_UNAVAILABLE, protect_history, protect_output
+from app.output_guard import PUBLIC_AGENT_UNAVAILABLE, protect_output
+from app.public_history import (
+    PublicHistoryUnavailableError,
+    append_public_turn,
+    clear_public_history,
+    commit_public_history,
+    ensure_public_history,
+    history_lock,
+    read_public_history,
+)
 
 router = APIRouter(prefix="/chat", tags=["chat"])
 
@@ -30,8 +39,8 @@ _IMAGE_MIME_TYPES = {"image/jpeg", "image/png", "image/webp", "image/gif"}
 
 
 class SessionCreate(BaseModel):
-    source: str = Field(default="web", pattern="^(web|telegram)$")
-    external_id: str | None = Field(default=None, max_length=64)
+    source: Literal["web"] = "web"
+    external_id: None = None
 
 
 class ImagePayload(BaseModel):
@@ -40,8 +49,16 @@ class ImagePayload(BaseModel):
 
 
 class MessageCreate(BaseModel):
-    content: str = Field(min_length=1, max_length=20000)
+    content: str = Field(max_length=20000)
     image: ImagePayload | None = None
+
+    @field_validator("content", mode="before")
+    @classmethod
+    def reject_unsupported_text(cls, value: object) -> object:
+        if isinstance(value, str) and not is_supported_chat_text(value):
+            # FastAPI's default validation response includes the raw input.
+            raise HTTPException(status_code=422, detail=PUBLIC_UNSUPPORTED_MESSAGE)
+        return value
 
 
 class PublicSession(BaseModel):
@@ -58,7 +75,7 @@ class PublicMessage(BaseModel):
 
 def _session_or_404(db: Session, session_id: UUID) -> AgentSession:
     session = db.get(AgentSession, session_id)
-    if session is None:
+    if session is None or session.source != "web":
         raise HTTPException(status_code=404, detail="Session not found")
     return session
 
@@ -76,17 +93,7 @@ def _session_dict(session: AgentSession) -> dict[str, object]:
 async def create_session(
     payload: SessionCreate, db: Session = Depends(get_db)
 ) -> dict[str, object]:
-    if payload.source == "telegram" and payload.external_id:
-        # Telegram chat id maps to exactly one session.
-        existing = db.scalar(
-            select(AgentSession).where(
-                AgentSession.source == "telegram",
-                AgentSession.external_id == payload.external_id,
-            )
-        )
-        if existing is not None:
-            return _session_dict(existing)
-    session = AgentSession(source=payload.source, external_id=payload.external_id)
+    session = AgentSession(source=payload.source, public_history_ready=True)
     db.add(session)
     db.commit()
     db.refresh(session)
@@ -109,14 +116,20 @@ def get_session(session_id: UUID, db: Session = Depends(get_db)) -> dict[str, ob
 async def list_messages(
     session_id: UUID, db: Session = Depends(get_db)
 ) -> list[dict[str, str]]:
-    session = _session_or_404(db, session_id)
-    if not session.hermes_session_id:
-        return []
     try:
-        history = await hermes_manager.history(str(session.id), session.hermes_session_id)
+        session = _session_or_404(db, session_id)
+        if session.public_history_ready:
+            # This path must not wait for an in-flight agent/Guard request.
+            return read_public_history(db, session_id)
+        db.rollback()
+        async with history_lock(session_id):
+            session = _session_or_404(db, session_id)
+            await ensure_public_history(db, session)
+            return read_public_history(db, session_id)
     except HermesUnavailableError as exc:
         raise HTTPException(status_code=503, detail=PUBLIC_AGENT_UNAVAILABLE) from exc
-    return await run_in_threadpool(protect_history, history, session_ids=(session.hermes_session_id,))
+    except PublicHistoryUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 @router.post("/sessions/{session_id}/messages", response_model=PublicMessage)
@@ -125,10 +138,8 @@ async def send_message(
     payload: MessageCreate,
     db: Session = Depends(get_db),
 ) -> dict[str, str]:
-    session = _session_or_404(db, session_id)
-    previous_hermes_session_id = session.hermes_session_id
-    if not previous_hermes_session_id:
-        raise HTTPException(status_code=409, detail="Сессия ещё не готова. Попробуйте позже.")
+    if payload.image is None and not payload.content.strip():
+        raise HTTPException(status_code=422, detail="Сообщение не может быть пустым.")
 
     content_blocks = None
     prompt_text = payload.content
@@ -144,33 +155,50 @@ async def send_message(
         content_blocks = {"data": payload.image.data, "mime_type": payload.image.mime_type}
         prompt_text = with_image_instruction(payload.content)
 
-    try:
-        response, used_hermes_session_id = await hermes_manager.prompt(
-            str(session.id),
-            previous_hermes_session_id,
-            prompt_text,
-            content_blocks=content_blocks,
-        )
-    except HermesUnavailableError as exc:
-        raise HTTPException(status_code=503, detail=PUBLIC_AGENT_UNAVAILABLE) from exc
-    if used_hermes_session_id and used_hermes_session_id != previous_hermes_session_id:
-        # Stale session after a restart: the manager fell back to a fresh
-        # Hermes session — persist it for the next message.
-        session.hermes_session_id = used_hermes_session_id
-    db.commit()
-    if not response:
-        raise HTTPException(status_code=502, detail="Не удалось получить ответ. Попробуйте позже.")
-    return {
-        "role": "assistant",
-        "content": await run_in_threadpool(
-            protect_output, response, session_ids=(previous_hermes_session_id, used_hermes_session_id)
-        ),
-    }
+    async with history_lock(session_id):
+        try:
+            session = _session_or_404(db, session_id)
+            previous_hermes_session_id = session.hermes_session_id
+            if not previous_hermes_session_id:
+                raise HTTPException(status_code=409, detail="Сессия ещё не готова. Попробуйте позже.")
+            await ensure_public_history(db, session)
+            # Release the read transaction while the agent and Guard work.
+            db.rollback()
+            response, used_hermes_session_id = await hermes_manager.prompt(
+                str(session_id), previous_hermes_session_id, prompt_text,
+                content_blocks=content_blocks,
+            )
+            if not response:
+                # The agent may already have rebound the session, even if it
+                # completed without generating a public response.
+                if used_hermes_session_id and used_hermes_session_id != previous_hermes_session_id:
+                    session = _session_or_404(db, session_id)
+                    session.hermes_session_id = used_hermes_session_id
+                    commit_public_history(db)
+                raise HTTPException(status_code=502, detail="Не удалось получить ответ. Попробуйте позже.")
+            public_answer = await run_in_threadpool(
+                protect_output, response, session_ids=(previous_hermes_session_id, used_hermes_session_id),
+            )
+            session = _session_or_404(db, session_id)
+            if used_hermes_session_id and used_hermes_session_id != previous_hermes_session_id:
+                session.hermes_session_id = used_hermes_session_id
+            # Commit the exact public result before returning it to the client.
+            append_public_turn(db, session, payload.content, public_answer)
+            return {"role": "assistant", "content": public_answer}
+        except HermesUnavailableError as exc:
+            raise HTTPException(status_code=503, detail=PUBLIC_AGENT_UNAVAILABLE) from exc
+        except PublicHistoryUnavailableError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 @router.delete("/sessions/{session_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_session(session_id: UUID, db: Session = Depends(get_db)) -> None:
-    session = _session_or_404(db, session_id)
-    db.delete(session)
-    db.commit()
-    await hermes_manager.close_session(str(session_id))
+    async with history_lock(session_id):
+        session = _session_or_404(db, session_id)
+        try:
+            clear_public_history(db, session)
+            db.delete(session)
+            commit_public_history(db)
+        except PublicHistoryUnavailableError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        await hermes_manager.close_session(str(session_id))

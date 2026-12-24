@@ -157,7 +157,7 @@ export function App() {
   const sendMessage = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (pending || (!input.trim() && !attachment)) return;
-    const content = input.trim() || "Проанализируй прикреплённое изображение.";
+    const content = input;
     setError("");
     setPending(true);
     const previous = messages;

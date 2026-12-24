@@ -17,6 +17,19 @@ from app.official_materials import extract_html_content
 
 _URL = re.compile(r"""https?://[^\s<>()\[\]{}'"«»]+""", re.IGNORECASE)
 _WORD = re.compile(r"\b\w{3,}\b")
+_PROGRAM_CODE = re.compile(r"(?<![\w.])[0-9]{2}\.0[345]\.[0-9]{2}(?!\w|\.[0-9])")
+_DATE_PREFIX = re.compile(
+    r"\b(?:(?:дат[ауы]|срок\w*|редакци\w*|date|deadline|fecha|plazo)(?:\s+[\w-]+){0,3}|"
+    r"от|до|с|по|на|заверша\w*|заканчива\w*|начина\w*|опубликован\w*|"
+    r"on|by|until|from|hasta|desde)\b[\s:–—*`(\[-]*$",
+    re.IGNORECASE,
+)
+_CODE_PREFIX = re.compile(
+    r"\b(?:код[ауы]?|code|c[oó]digo)(?:\s+(?:направлени\w*|специальност\w*|программ\w*|is|es))?"
+    r"[\s:–—*`(\[-]*$",
+    re.IGNORECASE,
+)
+_DATE_SUFFIX = re.compile(r"\s+(?:г\.|год\w*)", re.IGNORECASE)
 _COMMON = frozenset(("или", "это", "для", "при", "что", "как", "маи", "сайт", "документ", "официальный"))
 _MAX_BYTES = 5 * 1024 * 1024
 _MAX_TEXT = 180_000
@@ -24,6 +37,7 @@ _MAX_PAGES = 50
 _EXCERPT_CHARS = 7_000
 _CATALOG = "https://priem.mai.ru/orders/regulations/"
 _APPLICATION = "https://priem.mai.ru/base/apply/"
+_PROGRAMS = "https://priem.mai.ru/orders/programs/"
 _COMMON_INFO = "https://mai.ru/sveden/common/"
 _FETCH_ERRORS = (httpx.HTTPError, OSError, ValueError, LookupError, TypeError, PyPdfError, etree.Error, RecursionError)
 
@@ -148,16 +162,39 @@ def _tokens(text: str) -> set[str]:
     return set(_WORD.findall(normalize_excerpt(text))) - _COMMON
 
 
-def _excerpts(text: str, draft: str) -> str:
+def _program_codes(text: str, start: int = 0, end: int | None = None) -> set[str]:
+    # MAI uses groups 03/04/05, which can also be months in a short date.
+    end = len(text) if end is None else end
+    codes = set()
+    # Keep the lookahead and date context intact at excerpt boundaries.
+    for match in _PROGRAM_CODE.finditer(text, start, end + 2):
+        if match.end() > end:
+            break
+        code = match.group()
+        prefix = text[max(0, match.start() - 64):match.start()]
+        if "01" <= code[:2] <= "31" and not _CODE_PREFIX.search(prefix) and (
+            _DATE_PREFIX.search(prefix) or _DATE_SUFFIX.match(text, match.end())
+        ):
+            continue
+        codes.add(code)
+    return codes
+
+
+def _excerpts(text: str, draft: str, *, codes: set[str] | None = None) -> str:
     # Each candidate keeps adjacent text so the verifier can check context.
     if len(text) <= _EXCERPT_CHARS:
         return text
     terms = _tokens(draft)
+    if codes is None:
+        codes = _program_codes(draft)
     step = 1_100
     windows = [(i, text[i:i + 1_600]) for i in range(0, len(text), step)]
     ranked = sorted(
         windows,
-        key=lambda item: (len(terms & _tokens(item[1])), -item[0]),
+        key=lambda item: (
+            len(codes & _program_codes(text, item[0], item[0] + len(item[1]))) if codes else 0,
+            len(terms & _tokens(item[1])), -item[0],
+        ),
         reverse=True,
     )[:4]
     return "\n[…]\n".join(window for _, window in sorted(ranked))
@@ -167,9 +204,10 @@ def collect_evidence(
     draft: str, citations: tuple[str, ...], hosts: tuple[str, ...], ca_bundle: str | None,
 ) -> list[dict[str, str | int]]:
     documents: list[PublicDocument] = []
+    codes = _program_codes(draft)
 
     def add(url: str) -> PublicDocument | None:
-        if _allowed_url(url, hosts) != url:
+        if len(documents) >= 3 or _allowed_url(url, hosts) != url:
             return None
         document = _fetch_document(url, hosts, ca_bundle)
         if document and all(d.url != document.url for d in documents):
@@ -182,6 +220,8 @@ def collect_evidence(
     else:
         # Resolve uncited claims against a small set of trusted pages, not web
         # searches containing the assistant draft.
+        if codes:
+            add(_PROGRAMS)
         catalog_claim = re.search(r"правил[а-я]* при[её]м|положени[ея]|приказ|норматив", draft, re.I)
         application_claim = re.search(r"при[её]м|поступлен|заявлен|документ|конкурс", draft, re.I)
         if catalog_claim and (catalog := add(_CATALOG)):
@@ -196,6 +236,6 @@ def collect_evidence(
             add(_COMMON_INFO)
     return [
         {"id": index, "url": document.url, "title": document.title,
-         "text": _excerpts(document.text, draft)}
+         "text": _excerpts(document.text, draft, codes=codes)}
         for index, document in enumerate(documents[:3], start=1)
     ]
