@@ -101,7 +101,9 @@ curl http://localhost:8000/health
 Для полного режима задайте `GUARD_LEVEL=3`, корректный адрес, ID и ключ
 `GUARD_SEMANTIC_*` одного провайдера; переводчик входит в образ Backend.
 Пример конфигурации — в [README](../README.md#подключение-модели-для-смысловой-проверки).
-Для V4 выбрана `deepseek-v4.1-flash` по [сравнению на score-контракте](GUARD_MODEL_COMPARISON_V4.md).
+Для V4 выбрана `DeepSeek-V4-Flash` по [расширенному сравнению](GUARD_MODEL_COMPARISON_V4.md).
+Чтобы обновить существующий стенд с явно заданной моделью, замените
+`GUARD_SEMANTIC_MODEL` на `DeepSeek-V4-Flash`. `HERMES_MODEL` менять не нужно.
 После изменения `.env` пересоздайте контейнер, обычный restart не обновляет
 его переменные окружения:
 

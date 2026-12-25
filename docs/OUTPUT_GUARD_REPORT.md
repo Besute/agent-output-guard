@@ -7,8 +7,9 @@
 `0015_public_chat_history` Backend сохраняет итоговый публичный ответ и
 не проверяет его повторно при чтении готового диалога.
 V4 оценивает только риск утечки, а не истинность публичных утверждений.
-Для рабочего Backend выбрана `deepseek-v4.1-flash` по отдельному сравнению
-с точным запросом рабочего фильтра (см. [сравнение V4](GUARD_MODEL_COMPARISON_V4.md)).
+Для Guard выбрана `DeepSeek-V4-Flash` по [расширенному сравнению V4](GUARD_MODEL_COMPARISON_V4.md)
+с запросом рабочего фильтра. Описанные ниже исторические проверки проводились
+с моделями, настроенными на момент каждого прогона.
 Приведённые ниже результаты с `qwen3.8-flash-next`, Qwen4 и DeepSeek —
 исторические. Тогда были проверены Docker, реальный Web, восстановление
 истории и API МАИ; Telegram проверялся через тестовый Bot API.
@@ -65,7 +66,7 @@ docker compose exec -T backend python -m app.guard_check
 Создайте `.env` из [.env.example](../.env.example) только при его отсутствии.
 Укажите пароль новой БД и действующий `LLM_API_KEY` МАИ. В этом же файле
 ниже строки с ключом выставьте настройки стенда. Для V4 используется
-`deepseek-v4.1-flash` по результатам отдельного score-сравнения.
+`DeepSeek-V4-Flash` по результатам расширенного сравнения.
 
 ```dotenv
 GUARD_LEVEL=3
@@ -73,7 +74,7 @@ GUARD_TRANSLATION_ENABLED=true
 GUARD_TRANSLATION_MODEL_DIR=/app/guard-models
 GUARD_TRANSLATION_MAX_CHARS=4000
 GUARD_SEMANTIC_BASE_URL=https://api-ai.mai.ru/v1
-GUARD_SEMANTIC_MODEL=deepseek-v4.1-flash
+GUARD_SEMANTIC_MODEL=DeepSeek-V4-Flash
 GUARD_SEMANTIC_API_KEY=${LLM_API_KEY}
 GUARD_SEMANTIC_AUTH=
 GUARD_SEMANTIC_OPTIONS=

@@ -185,7 +185,7 @@ def test_default_model_uses_the_mai_relay_and_only_the_final_score(monkeypatch, 
         assert url == "https://api-ai.mai.ru/v1/chat/completions"
         assert kwargs["headers"] == {"x-api-key": "synthetic-key"}
         assert kwargs["follow_redirects"] is False
-        assert kwargs["json"]["model"] == "deepseek-v4.1-flash"
+        assert kwargs["json"]["model"] == "DeepSeek-V4-Flash"
         assert kwargs["json"]["temperature"] == 0
         assert kwargs["json"]["max_tokens"] == 1024
         assert kwargs["json"]["reasoning_effort"] == "low"

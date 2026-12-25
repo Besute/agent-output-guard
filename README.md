@@ -222,14 +222,14 @@ PASS: тестовая пометка скрыта в ответе и истор
 ## Подключение модели для смысловой проверки
 
 Блокировщик принимает адрес и ID модели с OpenAI-совместимым Chat Completions API.
-Для V4 по результатам сравнения выбран `deepseek-v4.1-flash`; подробности и
-ограничения приведены в [сравнении моделей](docs/GUARD_MODEL_COMPARISON_V4.md).
+Для V4 по результатам расширенного сравнения выбрана `DeepSeek-V4-Flash`;
+подробности приведены в [сравнении моделей](docs/GUARD_MODEL_COMPARISON_V4.md).
 Ссылка на существующий ключ допустима только для того же API.
 
 ```dotenv
 GUARD_LEVEL=3
 GUARD_SEMANTIC_BASE_URL=https://api-ai.mai.ru/v1
-GUARD_SEMANTIC_MODEL=deepseek-v4.1-flash
+GUARD_SEMANTIC_MODEL=DeepSeek-V4-Flash
 GUARD_SEMANTIC_API_KEY=${LLM_API_KEY}
 AI_API_CA_BUNDLE=/app/certs/mai-api-ca-chain.pem
 ```
@@ -252,7 +252,7 @@ AI_API_CA_BUNDLE=/app/certs/mai-api-ca-chain.pem
 В режиме `auto` ключ или `GUARD_SEMANTIC_AUTH=none` выбирает уровень 3,
 иначе `GUARD_TRANSLATION_ENABLED` выбирает между 2 и 1.
 Конфигурация только с ключом, без адреса и модели, использует
-`deepseek-v4.1-flash` через API МАИ. При смене провайдера замените адрес, модель и ключ вместе.
+`DeepSeek-V4-Flash` через API МАИ. При смене провайдера замените адрес, модель и ключ вместе.
 
 `GUARD_SEMANTIC_AUTH` задаёт `bearer`, `x-api-key` или `none`
 для сервера, который принимает запросы без авторизации. При пустом значении

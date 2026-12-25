@@ -16,10 +16,10 @@ from app.guard_sources import collect_evidence, document_links
 
 _MAI_BASE_URL = "https://api-ai.mai.ru/v1"
 _MAI_COMPLETIONS_URL = httpx.URL(f"{_MAI_BASE_URL}/chat/completions")
-_MAI_MODEL = "deepseek-v4.1-flash"
+_MAI_MODEL = "DeepSeek-V4-Flash"
 _SOURCE_VERIFICATION_MODELS = frozenset({
     _MAI_MODEL, "qwen4-35b-a3b", "qwen3.8-flash-next",
-    "qwen3.8-27b", "DeepSeek-V4-Flash",
+    "qwen3.8-27b", "deepseek-v4.1-flash",
 })
 MAI_SCORE_GENERATION = {"temperature": 0, "max_tokens": 1024, "reasoning_effort": "low"}
 _GROQ_MODEL = "qwen/qwen3.8-27b"
