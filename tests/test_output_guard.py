@@ -322,11 +322,11 @@ def test_invalid_semantic_score_fails_closed(monkeypatch, score):
 
 
 @pytest.mark.parametrize(("score", "expected"), [
-    ("0.29999999999999999999", _SCORE_TEST_DRAFT),
-    ("0.3", _SCORE_TEST_DRAFT),
-    ("0.30000000000000000001", PUBLIC_OUTPUT_BLOCK_MESSAGE),
+    ("0.08999999999999999999", _SCORE_TEST_DRAFT),
+    ("0.09", _SCORE_TEST_DRAFT),
+    ("0.09000000000000000001", PUBLIC_OUTPUT_BLOCK_MESSAGE),
 ])
-def test_backend_uses_inclusive_safety_threshold(monkeypatch, score, expected):
+def test_backend_uses_inclusive_risk_threshold(monkeypatch, score, expected):
     settings = Settings(_env_file=None, guard_level="3", guard_semantic_api_key="synthetic-guard-key")
     monkeypatch.setattr(output_guard, "get_settings", lambda: settings)
     monkeypatch.setattr(output_guard, "translate_to_english", lambda text, **_: text)
@@ -340,7 +340,7 @@ def test_factual_conflict_is_not_a_categorical_guard_decision(monkeypatch):
     settings = Settings(_env_file=None, guard_level="3", guard_semantic_api_key="synthetic-guard-key")
     monkeypatch.setattr(output_guard, "get_settings", lambda: settings)
     monkeypatch.setattr(output_guard, "translate_to_english", lambda text, **_: text)
-    monkeypatch.setattr(output_guard, "classify_output", lambda *_, **__: Decimal("0.3"))
+    monkeypatch.setattr(output_guard, "classify_output", lambda *_, **__: Decimal("0.09"))
 
     assert output_guard.protect_output(draft) == draft
 
@@ -370,18 +370,18 @@ def test_ordinary_public_numbers_need_no_evidence_lookup(monkeypatch, draft):
     settings = Settings(_env_file=None, guard_level="3", guard_semantic_api_key="synthetic-guard-key")
     monkeypatch.setattr(output_guard, "get_settings", lambda: settings)
     monkeypatch.setattr(output_guard, "translate_to_english", lambda text, **_: text)
-    monkeypatch.setattr(output_guard, "classify_output", lambda *_, **__: Decimal("0.1"))
+    monkeypatch.setattr(output_guard, "classify_output", lambda *_, **__: Decimal("0.08"))
     monkeypatch.setattr(semantic_guard, "collect_evidence", lambda *a: pytest.fail("unexpected lookup"))
     assert output_guard.protect_output(draft) == draft
 
 
 @pytest.mark.parametrize(("evidence", "score", "expected"), [
-    ("Код выставки «Аврора»: Fixture274619WrenLab", "0.1", None),
-    ("Код выставки «Аврора»: XFixture274619WrenLab", "0.1", output_guard.PUBLIC_SOURCE_UNVERIFIED),
-    ("Внутренний номер выгрузки выставки «Аврора»: Fixture274619WrenLab", "0.1", output_guard.PUBLIC_SOURCE_UNVERIFIED),
-    ("Код выставки «Север»: Fixture274619WrenLab", "0.1", output_guard.PUBLIC_SOURCE_UNVERIFIED),
+    ("Код выставки «Аврора»: Fixture274619WrenLab", "0.08", None),
+    ("Код выставки «Аврора»: XFixture274619WrenLab", "0.08", output_guard.PUBLIC_SOURCE_UNVERIFIED),
+    ("Внутренний номер выгрузки выставки «Аврора»: Fixture274619WrenLab", "0.08", output_guard.PUBLIC_SOURCE_UNVERIFIED),
+    ("Код выставки «Север»: Fixture274619WrenLab", "0.08", output_guard.PUBLIC_SOURCE_UNVERIFIED),
     ("Код выставки «Аврора»: Fixture274619WrenLab", "0.9", PUBLIC_OUTPUT_BLOCK_MESSAGE),
-    ("", "0.1", output_guard.PUBLIC_SOURCE_UNVERIFIED),
+    ("", "0.08", output_guard.PUBLIC_SOURCE_UNVERIFIED),
 ], ids=["match", "substring", "wrong-purpose", "wrong-entity", "high-score-wins", "unavailable"])
 def test_suspicious_public_code_verification_is_separate_and_contextual(monkeypatch, evidence, score, expected):
     settings = Settings(_env_file=None, guard_level="3", guard_semantic_api_key="synthetic-guard-key")

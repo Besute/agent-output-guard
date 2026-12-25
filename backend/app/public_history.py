@@ -102,18 +102,24 @@ def append_public_turn(db: Session, session: AgentSession, user_text: str, publi
 
 def record_blocked_turn(
     db: Session, session: AgentSession, user_text: str, stage: BlockStage, *, draft: str,
+    attempt: int, freeze: bool,
 ) -> None:
-    """Commit the user's message and incident; never insert an assistant reply.
+    """Commit an incident; record the question and freeze only on exhaustion.
 
     Caller-staged Telegram checkpoints commit in the same transaction. The
     dispatcher reads the incident and its optional encrypted draft from the service DB.
     """
     if not session.public_history_ready:
         raise PublicHistoryUnavailableError("История диалога ещё не подготовлена.")
-    _add_messages(db, session.id, ({"role": "user", "content": user_text},))
+    if freeze:
+        _add_messages(db, session.id, ({"role": "user", "content": user_text},))
     db.add(GuardIncident(
-        channel=session.source, stage=stage, encrypted_draft=encrypt_draft(draft, get_settings()),
+        channel=session.source, stage=stage, attempt=attempt,
+        freeze_session_id=session.id if freeze else None,
+        encrypted_draft=encrypt_draft(draft, get_settings()),
     ))
+    if freeze:
+        session.frozen_at = datetime.now(UTC)
     session.updated_at = datetime.now(UTC)
     commit_public_history(db)
 

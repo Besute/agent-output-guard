@@ -58,6 +58,7 @@ class AgentSession(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
+    frozen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class PublicChatMessage(Base):
@@ -84,9 +85,8 @@ class GuardIncident(Base):
     __table_args__ = (
         CheckConstraint("channel IN ('web', 'telegram')", name="ck_guard_incidents_channel"),
         CheckConstraint("stage IN ('rules', 'path', 'translation', 'semantic')", name="ck_guard_incidents_stage"),
-        CheckConstraint("ai_priority IS NULL OR ai_priority IN ('normal', 'urgent')", name="ck_guard_incidents_priority"),
-        CheckConstraint("ai_attempts >= 0 AND human_attempts >= 0", name="ck_guard_incidents_attempts"),
-        Index("ix_guard_incidents_ai_due", "ai_done_at", "ai_next_at"),
+        CheckConstraint("human_attempts >= 0", name="ck_guard_incidents_attempts"),
+        CheckConstraint("attempt >= 1 AND attempt <= 3", name="ck_guard_incidents_attempt"),
         Index("ix_guard_incidents_human_due", "human_done_at", "human_next_at"),
     )
 
@@ -94,10 +94,9 @@ class GuardIncident(Base):
     channel: Mapped[str] = mapped_column(String(16), nullable=False)
     stage: Mapped[str] = mapped_column(String(16), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
-    ai_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
-    ai_next_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
-    ai_done_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    ai_priority: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    attempt: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    # A user deleting the chat must not downgrade an undelivered urgent event.
+    freeze_session_id: Mapped[UUID | None] = mapped_column(Uuid, nullable=True)
     human_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     human_next_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     human_done_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

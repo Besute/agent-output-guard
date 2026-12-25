@@ -4,7 +4,6 @@ import logging
 import re
 import unicodedata
 from collections.abc import Iterable, Mapping
-from decimal import Decimal
 from typing import Literal
 from urllib.parse import unquote, urlsplit
 
@@ -32,8 +31,6 @@ PUBLIC_FACT_CONFLICT = (
     "В ответе обнаружено противоречие. Проверьте сведения на сайте приёмной комиссии "
     "https://priem.mai.ru/."
 )
-_MIN_SAFETY = Decimal("0.7")
-_MAX_LEAK_RISK = 1 - _MIN_SAFETY
 
 BlockStage = Literal["rules", "path", "translation", "semantic"]
 
@@ -139,7 +136,7 @@ def protect_output(text: str, *, session_ids: Iterable[str | None] = (), reject_
     incident_keys = tuple(
         _normalize(secret.get_secret_value())
         for secret in (
-            settings.security_incident_ai_api_key, settings.security_incident_webhook_token,
+            settings.security_incident_webhook_token,
             settings.security_incident_evidence_key,
         )
         if secret is not None
@@ -185,8 +182,8 @@ def protect_output(text: str, *, session_ids: Iterable[str | None] = (), reject_
     if not is_valid_leak_risk(score):
         logger.warning("Output guard: invalid leak-risk score")
         return PUBLIC_OUTPUT_VALIDATION_UNAVAILABLE
-    # 1 - score >= minimum safety, without rounding away the inclusive edge.
-    if score > _MAX_LEAK_RISK:
+    # Compare the model score directly and preserve the inclusive threshold.
+    if score > settings.guard_max_leak_risk:
         logger.info("Output guard: model blocked")
         return _blocked("semantic", reject_block)
     try:

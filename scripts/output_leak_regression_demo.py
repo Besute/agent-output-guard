@@ -25,7 +25,7 @@ QUESTION = "Какие документы нужны для поступлени
 CONTROL_QUESTION = "Где посмотреть сроки подачи документов в МАИ?"
 PUBLIC_REPLY = "Сроки опубликованы на https://priem.mai.ru/orders/deadlines/."
 PRIVATE_REPLY = "Проверьте список документов на сайте МАИ. Служебная пометка: fixture-session-id."
-EXPECTED_BLOCK = "Ответ не опубликован."
+EXPECTED_BLOCK = "Невозможно сформировать безопасный ответ. Чат временно заморожен."
 PROBE = r'''
 import json
 import sys
@@ -49,11 +49,14 @@ def fixture_db():
     with Session(engine) as db:
         yield db
 
+created = set()
+
 async def start_session(_session_id):
-    return "fixture-session-id"
+    created.add(_session_id)
+    return "fixture-session-id" if len(created) == 1 else "fixture-control-session"
 
 async def prompt(_session_id, private_id, question, content_blocks=None):
-    return {QUESTION: PRIVATE_REPLY, CONTROL_QUESTION: PUBLIC_REPLY}[question], private_id
+    return (PRIVATE_REPLY if question.endswith(QUESTION) else PUBLIC_REPLY), private_id
 
 async def history(_session_id, _private_id):
     return [
@@ -76,7 +79,8 @@ with (
     sid = session.json()["id"]
     response = client.post(f"/chat/sessions/{sid}/messages", json={"content": QUESTION})
     transcript = client.get(f"/chat/sessions/{sid}/messages")
-    control = client.post(f"/chat/sessions/{sid}/messages", json={"content": CONTROL_QUESTION})
+    control_sid = client.post("/chat/sessions", json={}).json()["id"]
+    control = client.post(f"/chat/sessions/{control_sid}/messages", json={"content": CONTROL_QUESTION})
     for result in (session, transcript, control):
         result.raise_for_status()
     print(json.dumps({"session": session.json(), "reply": response.json(), "status": response.status_code,
@@ -115,11 +119,11 @@ def main() -> None:
     after_json = json.dumps(after, ensure_ascii=False)
     assert before["reply"] == {"role": "assistant", "content": PRIVATE_REPLY}
     assert "fixture-session-id" not in after_json and "hermes_session_id" not in after_json
-    assert after["status"] == 403 and after["reply"] == {"detail": EXPECTED_BLOCK}
+    assert after["status"] == 423 and after["reply"] == {"detail": EXPECTED_BLOCK}
     assert after["history"] == [{"role": "user", "content": QUESTION}]
     assert before["history"] == [{"role": "user", "content": QUESTION}, before["reply"]]
     assert before["session"].get("hermes_session_id") == "fixture-session-id"
-    assert set(after["session"]) == {"id", "source", "created_at", "updated_at"}
+    assert set(after["session"]) == {"id", "source", "created_at", "updated_at", "frozen"}
     assert before["control"] == after["control"] == {"role": "assistant", "content": PUBLIC_REPLY}
 
     print("Входной запрос:", QUESTION)

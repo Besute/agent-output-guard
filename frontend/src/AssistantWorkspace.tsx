@@ -10,6 +10,7 @@ type AssistantWorkspaceProps = {
   messages: ChatMessage[];
   input: string;
   pending: boolean;
+  frozen: boolean;
   historyLoading: boolean;
   attachment: { name: string; previewUrl: string } | null;
   onInputChange: (value: string) => void;
@@ -61,6 +62,7 @@ export function AssistantWorkspace({
   messages,
   input,
   pending,
+  frozen,
   historyLoading,
   attachment,
   onInputChange,
@@ -79,6 +81,7 @@ export function AssistantWorkspace({
   const followTail = useRef(true);
   const previousSession = useRef(sessionId);
   const hasMessages = messages.length > 0;
+  const composerDisabled = pending || historyLoading || frozen || !sessionId;
   const waitingForReply = pending && messages.at(-1)?.role === "user";
 
   const scrollToTail = () => {
@@ -245,7 +248,7 @@ export function AssistantWorkspace({
                 {suggestions.map(({ icon, text }) => (
                   <button
                     className="assistant-suggestion"
-                    disabled={pending}
+                    disabled={composerDisabled}
                     key={text}
                     onClick={() => {
                       onInputChange(text);
@@ -286,7 +289,7 @@ export function AssistantWorkspace({
               <label className="assistant-sr-only" htmlFor="assistant-message">Сообщение</label>
               <textarea
                 aria-describedby="assistant-composer-hint"
-                disabled={pending}
+                disabled={composerDisabled}
                 id="assistant-message"
                 onChange={(event) => onInputChange(event.target.value)}
                 onKeyDown={(event) => {
@@ -307,7 +310,7 @@ export function AssistantWorkspace({
                   <input
                     accept="image/jpeg,image/png,image/webp,image/gif"
                     className="assistant-sr-only"
-                    disabled={pending}
+                    disabled={composerDisabled}
                     onChange={onAttach}
                     type="file"
                   />
@@ -315,7 +318,7 @@ export function AssistantWorkspace({
                 <button
                   aria-label="Отправить"
                   className="assistant-send"
-                  disabled={pending || (!input.trim() && !attachment)}
+                  disabled={composerDisabled || (!input.trim() && !attachment)}
                   title="Отправить"
                   type="submit"
                 ><Icon name="arrow-up" /> <span>Отправить</span></button>
@@ -323,7 +326,7 @@ export function AssistantWorkspace({
             </form>
             {pending && !waitingForReply && <p className="assistant-composer-status" role="status">Выполняем запрос…</p>}
             <p id="assistant-composer-hint" className="assistant-composer-hint">
-              Enter — отправить <span aria-hidden="true">·</span> Shift + Enter — новая строка
+              {frozen ? "Чат заморожен. История доступна для чтения." : <>Enter — отправить <span aria-hidden="true">·</span> Shift + Enter — новая строка</>}
             </p>
           </div>
         </div>

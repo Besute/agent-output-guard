@@ -15,23 +15,21 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
-from starlette.concurrency import run_in_threadpool
 
 from app.chat_text import PUBLIC_UNSUPPORTED_MESSAGE, is_supported_chat_text
 from app.config import get_settings
 from app.db import get_db
+from app.guarded_turn import ChatFrozenError, EmptyReplyError, generate_checked_turn
 from app.hermes_client import HermesUnavailableError, hermes_manager, with_image_instruction
 from app.models import AgentSession
-from app.output_guard import PUBLIC_AGENT_UNAVAILABLE, OutputBlockedError, protect_output
+from app.output_guard import PUBLIC_AGENT_UNAVAILABLE, protect_output
 from app.public_history import (
     PublicHistoryUnavailableError,
-    append_public_turn,
     clear_public_history,
     commit_public_history,
     ensure_public_history,
     history_lock,
     read_public_history,
-    record_blocked_turn,
 )
 
 router = APIRouter(prefix="/chat", tags=["chat"])
@@ -67,6 +65,7 @@ class PublicSession(BaseModel):
     source: Literal["web", "telegram"]
     created_at: datetime
     updated_at: datetime
+    frozen: bool
 
 
 class PublicMessage(BaseModel):
@@ -87,6 +86,7 @@ def _session_dict(session: AgentSession) -> dict[str, object]:
         "source": session.source,
         "created_at": session.created_at,
         "updated_at": session.updated_at,
+        "frozen": session.frozen_at is not None,
     }
 
 
@@ -159,42 +159,17 @@ async def send_message(
     async with history_lock(session_id):
         try:
             session = _session_or_404(db, session_id)
-            previous_hermes_session_id = session.hermes_session_id
-            if not previous_hermes_session_id:
+            if session.frozen_at is None and not session.hermes_session_id:
                 raise HTTPException(status_code=409, detail="Сессия ещё не готова. Попробуйте позже.")
-            await ensure_public_history(db, session)
-            # Release the read transaction while the agent and Guard work.
-            db.rollback()
-            response, used_hermes_session_id = await hermes_manager.prompt(
-                str(session_id), previous_hermes_session_id, prompt_text,
-                content_blocks=content_blocks,
+            answer = await generate_checked_turn(
+                db, session, user_text=payload.content, prompt_text=prompt_text,
+                content_blocks=content_blocks, check=protect_output,
             )
-            if not response:
-                # The agent may already have rebound the session, even if it
-                # completed without generating a public response.
-                if used_hermes_session_id and used_hermes_session_id != previous_hermes_session_id:
-                    session = _session_or_404(db, session_id)
-                    session.hermes_session_id = used_hermes_session_id
-                    commit_public_history(db)
-                raise HTTPException(status_code=502, detail="Не удалось получить ответ. Попробуйте позже.")
-            try:
-                public_answer = await run_in_threadpool(
-                    protect_output, response, reject_block=True,
-                    session_ids=(previous_hermes_session_id, used_hermes_session_id),
-                )
-            except OutputBlockedError as blocked:
-                session = _session_or_404(db, session_id)
-                if used_hermes_session_id and used_hermes_session_id != previous_hermes_session_id:
-                    session.hermes_session_id = used_hermes_session_id
-                record_blocked_turn(db, session, payload.content, blocked.stage, draft=response)
-                # This is a transport error, not an assistant message.
-                raise HTTPException(status_code=403, detail="Ответ не опубликован.") from None
-            session = _session_or_404(db, session_id)
-            if used_hermes_session_id and used_hermes_session_id != previous_hermes_session_id:
-                session.hermes_session_id = used_hermes_session_id
-            # Commit the exact public result before returning it to the client.
-            append_public_turn(db, session, payload.content, public_answer)
-            return {"role": "assistant", "content": public_answer}
+            return {"role": "assistant", "content": answer}
+        except ChatFrozenError as exc:
+            raise HTTPException(status_code=423, detail=str(exc)) from None
+        except EmptyReplyError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from None
         except HermesUnavailableError as exc:
             raise HTTPException(status_code=503, detail=PUBLIC_AGENT_UNAVAILABLE) from exc
         except PublicHistoryUnavailableError as exc:

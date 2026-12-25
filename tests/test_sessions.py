@@ -4,13 +4,17 @@ The Hermes ACP layer (``hermes_manager``) is mocked; the database is real.
 """
 import base64
 from types import SimpleNamespace
+from unittest.mock import Mock
 from uuid import UUID, uuid4
 
 import pytest
+from sqlalchemy import select
 from app import hermes_client
 from app.db import SessionLocal
 from app.hermes_client import HermesUnavailableError, hermes_manager, with_image_instruction
-from app.models import AgentSession
+from app.models import AgentSession, GuardIncident
+from app.routers import chat as chat_router
+from app.output_guard import OutputBlockedError
 
 
 def _mock_hermes(monkeypatch, hermes_session_id="hermes-abc-123"):
@@ -58,7 +62,8 @@ def test_create_session_returns_only_public_fields(client, monkeypatch):
     body = response.json()
     UUID(body["id"])  # raises if not a UUID
     assert body["source"] == "web"
-    assert body.keys() == {"id", "source", "created_at", "updated_at"}
+    assert body.keys() == {"id", "source", "created_at", "updated_at", "frozen"}
+    assert body["frozen"] is False
 
 
 def test_get_session_and_404(client, monkeypatch):
@@ -68,7 +73,7 @@ def test_get_session_and_404(client, monkeypatch):
     got = client.get(f"/chat/sessions/{session_id}")
     assert got.status_code == 200
     assert got.json() == created
-    assert got.json().keys() == {"id", "source", "created_at", "updated_at"}
+    assert got.json().keys() == {"id", "source", "created_at", "updated_at", "frozen"}
     assert client.get("/chat/sessions/00000000-0000-0000-0000-000000000000").status_code == 404
 
 
@@ -159,10 +164,58 @@ def test_web_reply_does_not_include_internal_session_id(client, monkeypatch):
     session_id = client.post("/chat/sessions", json={}).json()["id"]
     response = client.post(f"/chat/sessions/{session_id}/messages", json={"content": "Вопрос"})
 
-    assert response.status_code == 403
+    assert response.status_code == 423
     assert "гермес" not in response.text.casefold()
     assert "hermes-abc-123" not in response.text
-    assert response.json() == {"detail": "Ответ не опубликован."}
+    assert response.json() == {"detail": "Невозможно сформировать безопасный ответ. Чат временно заморожен."}
+
+
+def test_web_rechecks_each_retry_and_publishes_only_the_safe_attempt(client, monkeypatch):
+    _mock_hermes(monkeypatch)
+    checked = Mock(side_effect=[OutputBlockedError("rules"), OutputBlockedError("semantic"), "safe reply"])
+    monkeypatch.setattr(chat_router, "protect_output", checked)
+    session_id = client.post("/chat/sessions", json={}).json()["id"]
+
+    response = client.post(
+        f"/chat/sessions/{session_id}/messages", json={"content": "Учебный вопрос"}
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"role": "assistant", "content": "safe reply"}
+    assert checked.call_count == 3
+    assert client.get(f"/chat/sessions/{session_id}/messages").json() == [
+        {"role": "user", "content": "Учебный вопрос"},
+        {"role": "assistant", "content": "safe reply"},
+    ]
+
+
+def test_web_freezes_after_three_blocks_and_rejects_follow_up_without_generation(client, monkeypatch):
+    _mock_hermes(monkeypatch)
+    checked = Mock(side_effect=[
+        OutputBlockedError("rules"), OutputBlockedError("translation"), OutputBlockedError("semantic"),
+    ])
+    monkeypatch.setattr(chat_router, "protect_output", checked)
+    session_id = client.post("/chat/sessions", json={}).json()["id"]
+    path = f"/chat/sessions/{session_id}/messages"
+
+    blocked = client.post(path, json={"content": "Учебный вопрос"})
+
+    assert blocked.status_code == 423
+    assert blocked.json() == {"detail": "Невозможно сформировать безопасный ответ. Чат временно заморожен."}
+    assert checked.call_count == 3
+    with SessionLocal() as db:
+        session = db.get(AgentSession, UUID(session_id))
+        assert session.frozen_at is not None
+        incidents = list(db.scalars(select(GuardIncident).order_by(GuardIncident.attempt)))
+        assert [incident.attempt for incident in incidents] == [1, 2, 3]
+        assert incidents[-1].freeze_session_id == UUID(session_id)
+    assert client.get(path).json() == [{"role": "user", "content": "Учебный вопрос"}]
+
+    again = client.post(path, json={"content": "Другой вопрос"})
+    assert again.status_code == 423
+    assert again.json() == blocked.json()
+    assert client.get(f"/chat/sessions/{session_id}").json()["frozen"] is True
+    assert checked.call_count == 3
 
 
 def test_send_message_with_image_passes_content_blocks(client, monkeypatch):

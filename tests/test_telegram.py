@@ -12,6 +12,7 @@ from app import telegram_service as tg_module
 from app.models import AgentSession
 from app.db import SessionLocal
 from app.public_history import read_public_history
+from app.guarded_turn import PUBLIC_CHAT_FROZEN
 
 
 class FakeBotAPI:
@@ -240,7 +241,7 @@ def test_telegram_filters_assembled_reply_before_sending_any_part(client, monkey
     monkeypatch.setattr(hermes_manager, "prompt", prompt)
     asyncio.run(tg_module.telegram_service._handle_update("token", _update(1, 42, "Вопрос")))
 
-    assert fake.sent == []
+    assert fake.sent == [PUBLIC_CHAT_FROZEN]
 
 
 @pytest.mark.parametrize("character", ["\x00", "\ud800"], ids=["nul", "surrogate"])
@@ -286,7 +287,7 @@ def test_telegram_long_public_reply_is_delivered_unchanged(client, monkeypatch):
     assert "".join(fake.sent) == reply
 
 
-def test_telegram_block_sends_nothing_and_is_not_replayed(client, monkeypatch):
+def test_telegram_freeze_preserves_exact_encrypted_evidence_and_is_not_replayed(client, monkeypatch):
     import asyncio
     from unittest.mock import AsyncMock
 
@@ -316,25 +317,68 @@ def test_telegram_block_sends_nothing_and_is_not_replayed(client, monkeypatch):
     service = tg_module.telegram_service
     update = _update(1, 42, "Учебный вопрос")
     assert asyncio.run(service._process_updates("token", "fixture-bot", [update], 0, 0)) == (2, 0)
-    assert fake.sent == []
+    assert fake.sent == [PUBLIC_CHAT_FROZEN]
     session = _telegram_sessions(42)[0]
     with SessionLocal() as db:
         assert read_public_history(db, session.id) == [
             {"role": "user", "content": "Учебный вопрос"},
         ]
-        incident = db.scalars(select(GuardIncident)).one()
-        assert (incident.channel, incident.stage) == ("telegram", "rules")
-        assert incident.encrypted_draft is not None
-        assert Fernet(key).decrypt(incident.encrypted_draft.encode('ascii')).decode('utf-8') == draft
+        incidents = db.scalars(select(GuardIncident).order_by(GuardIncident.attempt)).all()
+        assert len(incidents) == 3
+        for incident in incidents:
+            assert (incident.channel, incident.stage) == ("telegram", "rules")
+            assert incident.encrypted_draft is not None
+            assert Fernet(key).decrypt(incident.encrypted_draft.encode("ascii")).decode("utf-8") == draft
     checkpoint = read_checkpoint("fixture-bot")
     assert checkpoint == (2, 0)
     asyncio.run(service._process_updates("token", "fixture-bot", [update], *checkpoint))
-    assert fake.sent == []
+    assert fake.sent == [PUBLIC_CHAT_FROZEN]
     asyncio.run(service._handle_update("token", _update(2, 42, " \t/new\n ")))
+    assert fake.sent == [PUBLIC_CHAT_FROZEN, PUBLIC_CHAT_FROZEN]
     with SessionLocal() as db:
-        assert read_public_history(db, session.id) == []
-        assert db.scalars(select(GuardIncident)).one().id == incident.id
+        assert read_public_history(db, session.id) == [{"role": "user", "content": "Учебный вопрос"}]
+        assert db.scalars(select(GuardIncident.id).order_by(GuardIncident.attempt)).all() == [
+            incident.id for incident in incidents
+        ]
     history.assert_not_called()
+
+
+def test_telegram_retries_three_checked_generations_then_freezes_chat(client, monkeypatch):
+    import asyncio
+    from sqlalchemy import select
+    from app.models import GuardIncident
+
+    _mock_hermes(monkeypatch, hermes_session_id="fixture-telegram-retry-session")
+    fake = FakeBotAPI()
+    _install_fake_bot(monkeypatch, fake)
+    attempts = {"count": 0}
+
+    async def prompt(public_id, private_id, text, content_blocks=None):
+        attempts["count"] += 1
+        return f"API key: synthetic-retry-{attempts['count']}-42", private_id
+
+    monkeypatch.setattr(hermes_manager, "prompt", prompt)
+    update = _update(1, 42, "Учебный вопрос")
+
+    assert asyncio.run(tg_module.telegram_service._process_updates(
+        "token", "fixture-bot", [update], 0, 0
+    )) == (2, 0)
+    assert attempts["count"] == 3
+    assert fake.sent == [PUBLIC_CHAT_FROZEN]
+    session = _telegram_sessions(42)[0]
+    with SessionLocal() as db:
+        incidents = list(db.scalars(select(GuardIncident).order_by(GuardIncident.attempt)))
+        assert [incident.attempt for incident in incidents] == [1, 2, 3]
+        assert session.frozen_at is not None
+        assert incidents[-1].freeze_session_id == session.id
+        assert read_public_history(db, session.id) == [{"role": "user", "content": "Учебный вопрос"}]
+
+    again = _update(2, 42, "Другой вопрос")
+    assert asyncio.run(tg_module.telegram_service._process_updates(
+        "token", "fixture-bot", [again], 2, 0
+    )) == (3, 0)
+    assert fake.sent == [PUBLIC_CHAT_FROZEN, PUBLIC_CHAT_FROZEN]
+    assert attempts["count"] == 3
 
 
 def test_telegram_history_survives_db_outage_after_send_without_redelivery(client, monkeypatch):

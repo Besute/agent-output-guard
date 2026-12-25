@@ -6,6 +6,7 @@ import {
   createChatSession,
   deleteChatSession,
   getChatMessages,
+  getChatSession,
   requestErrorMessage,
   sendChatMessage
 } from "./api";
@@ -32,7 +33,8 @@ function readStoredSessions(): WebSession[] {
         id: item.id,
         source: "web",
         created_at: item.created_at,
-        updated_at: item.created_at
+        updated_at: item.created_at,
+        frozen: false
       }));
   } catch {
     return [];
@@ -68,6 +70,7 @@ export function App() {
   const [historyLoading, setHistoryLoading] = useState(false);
   const [error, setError] = useState("");
   const [attachment, setAttachment] = useState<Attachment | null>(null);
+  const frozen = sessions.some((session) => session.id === activeId && session.frozen);
 
   const persistSessions = useCallback((next: WebSession[], nextActive: string | null) => {
     setSessions(next);
@@ -79,7 +82,9 @@ export function App() {
     setHistoryLoading(true);
     setError("");
     try {
-      setMessages(await getChatMessages(id));
+      const [session, history] = await Promise.all([getChatSession(id), getChatMessages(id)]);
+      setSessions((current) => current.map((item) => item.id === id ? session : item));
+      setMessages(history);
     } catch (requestError) {
       setError(requestErrorMessage(requestError, "Не удалось восстановить историю диалога"));
     } finally {
@@ -133,13 +138,13 @@ export function App() {
   };
 
   const openSession = async (id: string) => {
-    if (pending || id === activeId) return;
+    if (pending || historyLoading || id === activeId) return;
     setActiveId(id);
     storeSessions(sessions, id);
     setMessages([]);
     setInput("");
     setAttachment(null);
-    await loadHistory(id);
+    // The effect for activeId loads the selected conversation.
   };
 
   const removeSession = async (id: string) => {
@@ -157,7 +162,7 @@ export function App() {
 
   const sendMessage = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (pending || (!input.trim() && !attachment)) return;
+    if (pending || historyLoading || frozen || (!input.trim() && !attachment)) return;
     const content = input;
     setError("");
     setPending(true);
@@ -177,8 +182,10 @@ export function App() {
       );
     } catch (requestError) {
       setError(requestErrorMessage(requestError, "Не удалось отправить сообщение"));
-      if (requestError instanceof ApiError && requestError.status === 403) {
-        // The server accepted the user's message but did not publish an answer.
+      if (requestError instanceof ApiError && requestError.status === 423 && activeId) {
+        const lockedId = activeId;
+        setSessions((current) => current.map((item) => item.id === lockedId ? { ...item, frozen: true } : item));
+        setMessages(await getChatMessages(lockedId).catch(() => previous));
         setInput("");
         setAttachment(null);
       } else {
@@ -192,7 +199,7 @@ export function App() {
   const attachImage = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = "";
-    if (!file || pending) return;
+    if (!file || pending || historyLoading || frozen) return;
     setError("");
     try {
       const data = await new Promise<string>((resolve, reject) => {
@@ -225,6 +232,7 @@ export function App() {
         messages={messages}
         input={input}
         pending={pending}
+        frozen={frozen}
         historyLoading={historyLoading}
         attachment={attachment ? { name: attachment.name, previewUrl: attachment.previewUrl } : null}
         onInputChange={setInput}

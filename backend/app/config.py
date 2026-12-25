@@ -1,3 +1,4 @@
+from decimal import Decimal
 from functools import lru_cache
 from typing import Literal
 
@@ -49,9 +50,8 @@ class Settings(BaseSettings):
     guard_semantic_model: str = ""
     guard_semantic_auth: str = ""
     guard_semantic_options: str = ""
-    # Incident recipients are separate from the public agent and Guard.
-    security_incident_ai_api_key: SecretStr | None = None
-    security_incident_ai_model: str = "DeepSeek-V4-Flash"
+    guard_max_leak_risk: Decimal = Field(default=Decimal("0.09"), ge=0, le=1, allow_inf_nan=False)
+    # Incident delivery is restricted to the authorized human on-call webhook.
     security_incident_webhook_url: str = ""
     security_incident_webhook_token: SecretStr | None = None
     # Fernet key for the encrypted blocked-output evidence envelope. Keep it

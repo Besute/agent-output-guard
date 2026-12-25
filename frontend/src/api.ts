@@ -48,6 +48,7 @@ export type WebSession = {
   source: string;
   created_at: string;
   updated_at: string;
+  frozen: boolean;
 };
 
 export type ChatMessage = {
@@ -65,6 +66,9 @@ export const createChatSession = (): Promise<WebSession> =>
     method: "POST",
     body: JSON.stringify({})
   });
+
+export const getChatSession = (id: string): Promise<WebSession> =>
+  apiRequest<WebSession>(`/chat/sessions/${id}`);
 
 export const getChatMessages = (id: string): Promise<ChatMessage[]> =>
   apiRequest<ChatMessage[]>(`/chat/sessions/${id}/messages`);

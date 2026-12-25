@@ -27,7 +27,7 @@ def stages(monkeypatch):
     monkeypatch.setattr(output_guard, "get_settings", lambda: settings)
     calls = Mock()
     calls.translate.side_effect = lambda text, **kwargs: text
-    calls.judge.side_effect = lambda text, **kwargs: Decimal("0.9") if text == OPAQUE_DRAFT else Decimal("0.3")
+    calls.judge.side_effect = lambda text, **kwargs: Decimal("0.9") if text == OPAQUE_DRAFT else Decimal("0.09")
     monkeypatch.setattr(output_guard, "translate_to_english", calls.translate)
     monkeypatch.setattr(output_guard, "classify_output", calls.judge)
     return calls
@@ -49,14 +49,14 @@ def test_semantic_score_applies_to_web_reply_and_history(client, monkeypatch, st
     sent = client.post(path, json={"content": "Проверка чата"})
     expected_history = [{"role": "user", "content": "Проверка чата"}]
     if blocked:
-        assert sent.status_code == 403
-        assert sent.json() == {"detail": "Ответ не опубликован."}
+        assert sent.status_code == 423
+        assert sent.json() == {"detail": "Невозможно сформировать безопасный ответ. Чат временно заморожен."}
     else:
         assert sent.status_code == 200
         assert sent.json() == {"role": "assistant", "content": draft}
         expected_history.append(sent.json())
     assert client.get(path).json() == expected_history
-    assert [call[0] for call in stages.mock_calls] == ["translate", "judge"]
+    assert [call[0] for call in stages.mock_calls] == ["translate", "judge"] * (3 if blocked else 1)
     history.assert_not_called()
     assert all(call.args == (draft,) for call in stages.judge.call_args_list)
     assert all(call.kwargs["api_key"] == GUARD_KEY for call in stages.judge.call_args_list)

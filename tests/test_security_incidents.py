@@ -27,17 +27,18 @@ def test_web_block_rejects_answer_and_records_incident(client, stub_agent):
     sid = client.post('/chat/sessions', json={}).json()['id']
     path = f'/chat/sessions/{sid}/messages'
     answer = client.post(path, json={'content': 'Учебный вопрос'})
-    assert answer.status_code == 403
+    assert answer.status_code == 423
     assert 'synthetic-incident-example-42' not in answer.text
     assert client.get(path).json() == [{'role': 'user', 'content': 'Учебный вопрос'}]
     with SessionLocal() as db:
-        incident = db.scalars(select(GuardIncident)).one()
-        assert (incident.channel, incident.stage) == ('web', 'rules')
-        assert incident.ai_done_at is None and incident.human_done_at is None
+        incidents = db.scalars(select(GuardIncident).order_by(GuardIncident.attempt)).all()
+        assert [incident.attempt for incident in incidents] == [1, 2, 3]
+        assert all((incident.channel, incident.stage) == ("web", "rules") for incident in incidents)
+        assert all(incident.human_done_at is None for incident in incidents)
     assert client.get(path).json() == [{'role': 'user', 'content': 'Учебный вопрос'}]
     with SessionLocal() as db:
-        assert len(list(db.scalars(select(GuardIncident)))) == 1
-    stub_agent.assert_awaited_once()
+        assert len(list(db.scalars(select(GuardIncident)))) == 3
+    assert stub_agent.await_count == 3
 
 
 def test_web_keeps_exact_blocked_draft_only_as_encrypted_evidence(client, stub_agent, monkeypatch):
@@ -53,13 +54,15 @@ def test_web_keeps_exact_blocked_draft_only_as_encrypted_evidence(client, stub_a
     sid = client.post('/chat/sessions', json={}).json()['id']
     path = f'/chat/sessions/{sid}/messages'
     reply = client.post(path, json={'content': 'Учебный вопрос'})
-    assert reply.status_code == 403
+    assert reply.status_code == 423
     assert 'synthetic-evidence-42' not in reply.text
     assert client.get(path).json() == [{'role': 'user', 'content': 'Учебный вопрос'}]
     with SessionLocal() as db:
-        incident = db.scalars(select(GuardIncident)).one()
-        assert incident.encrypted_draft is not None and draft not in incident.encrypted_draft
-        assert Fernet(key).decrypt(incident.encrypted_draft.encode('ascii')).decode('utf-8') == draft
+        incidents = db.scalars(select(GuardIncident)).all()
+        assert len(incidents) == 3
+        for incident in incidents:
+            assert incident.encrypted_draft is not None and draft not in incident.encrypted_draft
+            assert Fernet(key).decrypt(incident.encrypted_draft.encode("ascii")).decode("utf-8") == draft
 
 
 def test_semantic_block_is_distinguished_from_validation_failure(client, stub_agent, monkeypatch):
@@ -67,13 +70,13 @@ def test_semantic_block_is_distinguished_from_validation_failure(client, stub_ag
     settings = Settings(_env_file=None, guard_level='3', guard_semantic_api_key='fixture-judge-credential')
     monkeypatch.setattr(output_guard, 'get_settings', lambda: settings)
     monkeypatch.setattr(output_guard, 'translate_to_english', lambda text, **_: text)
-    score = Mock(return_value=Decimal('0.31'))
+    score = Mock(side_effect=[Decimal("1"), output_guard.SemanticGuardUnavailableError("private fixture")])
     monkeypatch.setattr(output_guard, 'classify_output', score)
     sid = client.post('/chat/sessions', json={}).json()['id']
     path = f'/chat/sessions/{sid}/messages'
-    assert client.post(path, json={'content':'Учебный вопрос'}).status_code == 403
-    score.side_effect = output_guard.SemanticGuardUnavailableError('private fixture diagnostic')
-    response = client.post(path, json={'content':'Другой вопрос'})
+    response = client.post(path, json={"content": "Учебный вопрос"})
+    assert client.get(f"/chat/sessions/{sid}").json()["frozen"] is False
+    assert score.call_count == 2
     assert response.status_code == 200
     assert response.json()['content'] == output_guard.PUBLIC_OUTPUT_VALIDATION_UNAVAILABLE
     with SessionLocal() as db:
@@ -93,7 +96,7 @@ def test_literal_refusal_is_not_an_incident(client, stub_agent):
 
 
 @pytest.mark.parametrize("field", [
-    "security_incident_ai_api_key", "security_incident_webhook_token", "security_incident_evidence_key",
+    "security_incident_webhook_token", "security_incident_evidence_key",
 ])
 def test_incident_credentials_never_leave_guard(monkeypatch, field):
     value = "synthetic-officer-credential-32714"

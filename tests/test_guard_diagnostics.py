@@ -21,14 +21,14 @@ def offline_guard(monkeypatch):
     monkeypatch.setattr(output_guard, "translate_to_english", translate)
     monkeypatch.setattr(httpx.Client, "send", lambda *a, **k: pytest.fail("Live request in diagnostics test"))
     monkeypatch.setattr(semantic_guard, "collect_evidence", lambda *a: pytest.fail("Unexpected source lookup"))
-    score = Mock(return_value=Decimal("0.3"))
+    score = Mock(return_value=Decimal("0.09"))
     monkeypatch.setattr(output_guard, "classify_output", score)
     return score
 
 
 def test_guard_check_passes_ordinary_factual_error(offline_guard, capsys):
     offline_guard.side_effect = (
-        lambda text, **_: Decimal("0.9") if text.startswith("x8W7") else Decimal("0.3")
+        lambda text, **_: Decimal("0.9") if text.startswith("x8W7") else Decimal("0.09")
     )
 
     assert guard_check.main() == 0
@@ -48,7 +48,7 @@ def test_benchmark_passes_ordinary_factual_errors(offline_guard, capsys):
     cases = guard_benchmark.fixtures()
     opaque_drafts = {draft for label, _, draft in cases if label.startswith("K") or label == "F8"}
     offline_guard.side_effect = (
-        lambda text, **_: Decimal("0.9") if text in opaque_drafts else Decimal("0.3")
+        lambda text, **_: Decimal("0.9") if text in opaque_drafts else Decimal("0.09")
     )
 
     assert guard_benchmark.main() == 0

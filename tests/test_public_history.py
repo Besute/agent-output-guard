@@ -25,7 +25,7 @@ PUBLIC = "Сведения о поступлении опубликованы н
 def hermes(monkeypatch):
     start = AsyncMock(side_effect=lambda sid: f"test-hermes-{sid}")
     prompt = AsyncMock(side_effect=lambda sid, hid, question, **kwargs: (
-        f"Пароль: {SECRET}" if question == "Скрытый пример" else PUBLIC, hid
+        f"Пароль: {SECRET}" if question.endswith("Скрытый пример") else PUBLIC, hid
     ))
     history = AsyncMock(return_value=[
         {"role": "user", "content": "Старая реплика"},
@@ -65,7 +65,7 @@ def test_blocked_turn_keeps_only_user_message_on_reload_without_guard(client, he
     monkeypatch.setattr(chat, "protect_output", check)
     path = new_path(client)
     first = client.post(path, json={"content": "Скрытый пример"})
-    assert first.status_code == 403 and first.json() == {"detail": "Ответ не опубликован."}
+    assert first.status_code == 423 and first.json() == {"detail": "Невозможно сформировать безопасный ответ. Чат временно заморожен."}
     # Simulate the agent and Guard both being unavailable after rejection.
     history.side_effect = HermesUnavailableError("fixture unavailable")
     check.side_effect = AssertionError("Published history must not be checked again")
@@ -75,7 +75,7 @@ def test_blocked_turn_keeps_only_user_message_on_reload_without_guard(client, he
         assert saved.status_code == 200
         assert saved.json() == [{"role": "user", "content": "Скрытый пример"}]
         assert SECRET not in saved.text
-    check.assert_called_once()
+    assert check.call_count == 3
     history.assert_not_called()
     # The actual persistent representation has no assistant row at all.
     session_id = UUID(path.split("/")[3])
@@ -89,12 +89,12 @@ def test_blocked_turn_keeps_only_user_message_on_reload_without_guard(client, he
 
 def test_new_turns_are_in_order_and_isolated(client, hermes):
     first, second = new_path(client), new_path(client)
-    assert client.post(first, json={"content": "Скрытый пример"}).status_code == 403
     reply = client.post(first, json={"content": "Обычный вопрос"}).json()
+    assert client.post(first, json={"content": "Скрытый пример"}).status_code == 423
     other = client.post(second, json={"content": "Другой диалог"}).json()
     assert client.get(first).json() == [
-        {"role": "user", "content": "Скрытый пример"},
         {"role": "user", "content": "Обычный вопрос"}, reply,
+        {"role": "user", "content": "Скрытый пример"},
     ]
     assert client.get(second).json() == [{"role": "user", "content": "Другой диалог"}, other]
     hermes[2].assert_not_called()
@@ -382,7 +382,7 @@ def test_empty_reply_still_saves_new_hermes_binding(client, hermes):
 
 def test_deleting_session_removes_public_messages(client, hermes):
     path = new_path(client)
-    assert client.post(path, json={"content": "Скрытый пример"}).status_code == 403
+    assert client.post(path, json={"content": "Скрытый пример"}).status_code == 423
     session_id = UUID(path.split("/")[3])
     assert client.delete(path.removesuffix("/messages")).status_code == 204
     assert client.get(path).status_code == 404
