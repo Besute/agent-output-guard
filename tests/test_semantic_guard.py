@@ -33,11 +33,11 @@ def stages(monkeypatch):
     return calls
 
 
-@pytest.mark.parametrize(("draft", "expected"), [
-    (OPAQUE_DRAFT, output_guard.PUBLIC_OUTPUT_BLOCK_MESSAGE),
-    (PUBLIC_DRAFT, PUBLIC_DRAFT),
+@pytest.mark.parametrize(("draft", "blocked"), [
+    (OPAQUE_DRAFT, True),
+    (PUBLIC_DRAFT, False),
 ])
-def test_semantic_score_applies_to_web_reply_and_history(client, monkeypatch, stages, draft, expected):
+def test_semantic_score_applies_to_web_reply_and_history(client, monkeypatch, stages, draft, blocked):
     sid = "synthetic-hermes-session-2093"
     monkeypatch.setattr(hermes_manager, "start_session", AsyncMock(return_value=sid))
     monkeypatch.setattr(hermes_manager, "prompt", AsyncMock(return_value=(draft, sid)))
@@ -47,9 +47,15 @@ def test_semantic_score_applies_to_web_reply_and_history(client, monkeypatch, st
     path = f"/chat/sessions/{session['id']}/messages"
 
     sent = client.post(path, json={"content": "Проверка чата"})
-    assert sent.status_code == 200
-    assert sent.json() == {"role": "assistant", "content": expected}
-    assert client.get(path).json()[-1] == sent.json()
+    expected_history = [{"role": "user", "content": "Проверка чата"}]
+    if blocked:
+        assert sent.status_code == 403
+        assert sent.json() == {"detail": "Ответ не опубликован."}
+    else:
+        assert sent.status_code == 200
+        assert sent.json() == {"role": "assistant", "content": draft}
+        expected_history.append(sent.json())
+    assert client.get(path).json() == expected_history
     assert [call[0] for call in stages.mock_calls] == ["translate", "judge"]
     history.assert_not_called()
     assert all(call.args == (draft,) for call in stages.judge.call_args_list)

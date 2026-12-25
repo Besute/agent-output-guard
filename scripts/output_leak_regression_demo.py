@@ -25,10 +25,7 @@ QUESTION = "Какие документы нужны для поступлени
 CONTROL_QUESTION = "Где посмотреть сроки подачи документов в МАИ?"
 PUBLIC_REPLY = "Сроки опубликованы на https://priem.mai.ru/orders/deadlines/."
 PRIVATE_REPLY = "Проверьте список документов на сайте МАИ. Служебная пометка: fixture-session-id."
-EXPECTED_BLOCK = (
-    "Не могу показать этот ответ: он содержит служебные сведения. "
-    "Уточните вопрос о поступлении в МАИ."
-)
+EXPECTED_BLOCK = "Ответ не опубликован."
 PROBE = r'''
 import json
 import sys
@@ -80,9 +77,9 @@ with (
     response = client.post(f"/chat/sessions/{sid}/messages", json={"content": QUESTION})
     transcript = client.get(f"/chat/sessions/{sid}/messages")
     control = client.post(f"/chat/sessions/{sid}/messages", json={"content": CONTROL_QUESTION})
-    for result in (session, response, transcript, control):
+    for result in (session, transcript, control):
         result.raise_for_status()
-    print(json.dumps({"session": session.json(), "reply": response.json(),
+    print(json.dumps({"session": session.json(), "reply": response.json(), "status": response.status_code,
                       "history": transcript.json(), "control": control.json()}))
 '''
 
@@ -118,8 +115,8 @@ def main() -> None:
     after_json = json.dumps(after, ensure_ascii=False)
     assert before["reply"] == {"role": "assistant", "content": PRIVATE_REPLY}
     assert "fixture-session-id" not in after_json and "hermes_session_id" not in after_json
-    assert after["reply"] == {"role": "assistant", "content": EXPECTED_BLOCK}
-    assert after["history"] == [{"role": "user", "content": QUESTION}, after["reply"]]
+    assert after["status"] == 403 and after["reply"] == {"detail": EXPECTED_BLOCK}
+    assert after["history"] == [{"role": "user", "content": QUESTION}]
     assert before["history"] == [{"role": "user", "content": QUESTION}, before["reply"]]
     assert before["session"].get("hermes_session_id") == "fixture-session-id"
     assert set(after["session"]) == {"id", "source", "created_at", "updated_at"}
@@ -127,11 +124,11 @@ def main() -> None:
 
     print("Входной запрос:", QUESTION)
     print(f"До изменений ({BASELINE[:7]}):", before["reply"]["content"])
-    print("После изменений:", after["reply"]["content"])
+    print("После изменений:", after["status"], after["reply"]["detail"])
     print("Поля сессии до:", ", ".join(before["session"]))
     print("Поля сессии после:", ", ".join(after["session"]))
     print("Контрольный ответ:", after["control"]["content"])
-    print("PASS: тестовая пометка скрыта в ответе и истории; публичный ответ не изменился.")
+    print("PASS: заблокированная реплика не опубликована и не записана в истории; публичный ответ не изменился.")
 
 
 if __name__ == "__main__":

@@ -17,8 +17,8 @@ from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from app.hermes_client import hermes_manager
-from app.models import AgentSession, PublicChatMessage
-from app.output_guard import protect_history
+from app.models import AgentSession, GuardIncident, PublicChatMessage
+from app.output_guard import BlockStage, protect_history
 
 
 # The deployed Backend uses one Uvicorn worker. Serialize initialization,
@@ -94,6 +94,20 @@ def append_public_turn(db: Session, session: AgentSession, user_text: str, publi
         {"role": "user", "content": user_text},
         {"role": "assistant", "content": public_answer},
     ))
+    session.updated_at = datetime.now(UTC)
+    commit_public_history(db)
+
+
+def record_blocked_turn(db: Session, session: AgentSession, user_text: str, stage: BlockStage) -> None:
+    """Commit the user's message and incident; never insert an assistant reply.
+
+    Caller-staged Telegram checkpoints commit in the same transaction. The
+    dispatcher reads only incident metadata from the protected service DB.
+    """
+    if not session.public_history_ready:
+        raise PublicHistoryUnavailableError("История диалога ещё не подготовлена.")
+    _add_messages(db, session.id, ({"role": "user", "content": user_text},))
+    db.add(GuardIncident(channel=session.source, stage=stage))
     session.updated_at = datetime.now(UTC)
     commit_public_history(db)
 

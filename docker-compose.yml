@@ -67,6 +67,10 @@ services:
       GUARD_SEMANTIC_MODEL: ${GUARD_SEMANTIC_MODEL:-}
       GUARD_SEMANTIC_AUTH: ${GUARD_SEMANTIC_AUTH:-}
       GUARD_SEMANTIC_OPTIONS: ${GUARD_SEMANTIC_OPTIONS:-}
+      SECURITY_INCIDENT_AI_API_KEY: ${SECURITY_INCIDENT_AI_API_KEY:-}
+      SECURITY_INCIDENT_AI_MODEL: ${SECURITY_INCIDENT_AI_MODEL:-DeepSeek-V4-Flash}
+      SECURITY_INCIDENT_WEBHOOK_URL: ${SECURITY_INCIDENT_WEBHOOK_URL:-}
+      SECURITY_INCIDENT_WEBHOOK_TOKEN: ${SECURITY_INCIDENT_WEBHOOK_TOKEN:-}
       # Hermes' tirith security scanner auto-downloads a binary from GitHub on
       # first use; the container has no unrestricted egress and the download
       # hangs the agent turn. Disable it (inherited by hermes-acp via env).

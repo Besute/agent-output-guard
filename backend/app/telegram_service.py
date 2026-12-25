@@ -29,7 +29,7 @@ from app.hermes_client import (
     with_image_instruction,
 )
 from app.models import AgentSession
-from app.output_guard import PUBLIC_AGENT_UNAVAILABLE, protect_output
+from app.output_guard import BlockStage, OutputBlockedError, PUBLIC_AGENT_UNAVAILABLE, protect_output
 from app.public_history import (
     PublicHistoryUnavailableError,
     append_public_turn,
@@ -37,6 +37,7 @@ from app.public_history import (
     commit_public_history,
     ensure_public_history,
     history_lock,
+    record_blocked_turn,
 )
 from app.telegram_checkpoint import TelegramCheckpoint, read_checkpoint, save_checkpoint
 
@@ -386,6 +387,8 @@ class TelegramService:
         logger.info("Telegram hermes prompt start: session=%s", app_session_id)
         t1 = datetime.now(UTC)
         async with history_lock(session_id):
+            blocked_stage: BlockStage | None = None
+            public_answer = ""
             try:
                 with SessionLocal() as db:
                     session = db.get(AgentSession, session_id)
@@ -408,8 +411,10 @@ class TelegramService:
                     await self._send(token, chat_id, "Не удалось получить ответ. Попробуйте позже.")
                     return
                 public_answer = await asyncio.to_thread(
-                    protect_output, response, session_ids=(hermes_session_id, used_hermes_session_id),
+                    protect_output, response, reject_block=True, session_ids=(hermes_session_id, used_hermes_session_id),
                 )
+            except OutputBlockedError as blocked:
+                blocked_stage = blocked.stage
             except HermesUnavailableError:
                 logger.warning(
                     "Telegram agent prompt failed after %.1fs",
@@ -434,9 +439,14 @@ class TelegramService:
                     # same commit as the exact checked turn. If the process
                     # stops here, or between chunks, delivery may be incomplete;
                     # neither Telegram nor a later DB write decides replay.
-                    append_public_turn(db, session, text, public_answer)
+                    if blocked_stage is not None:
+                        record_blocked_turn(db, session, text, blocked_stage)
+                    else:
+                        append_public_turn(db, session, text, public_answer)
             except SQLAlchemyError:
                 raise PublicHistoryUnavailableError("История диалога временно недоступна.") from None
+            if blocked_stage is not None:
+                return checkpoint is not None
             try:
                 await self._send(token, chat_id, public_answer)
             except Exception:

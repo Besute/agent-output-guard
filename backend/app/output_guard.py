@@ -5,6 +5,7 @@ import re
 import unicodedata
 from collections.abc import Iterable, Mapping
 from decimal import Decimal
+from typing import Literal
 from urllib.parse import unquote, urlsplit
 
 from app.chat_text import PUBLIC_UNSUPPORTED_MESSAGE, is_supported_chat_text
@@ -33,6 +34,24 @@ PUBLIC_FACT_CONFLICT = (
 )
 _MIN_SAFETY = Decimal("0.7")
 _MAX_LEAK_RISK = 1 - _MIN_SAFETY
+
+BlockStage = Literal["rules", "path", "translation", "semantic"]
+
+
+class OutputBlockedError(Exception):
+    """A policy block; carry only a closed stage identifier, never the draft."""
+
+    stage: BlockStage
+
+    def __init__(self, stage: BlockStage):
+        super().__init__(PUBLIC_OUTPUT_BLOCK_MESSAGE)
+        self.stage = stage
+
+
+def _blocked(stage: BlockStage, reject_block: bool) -> str:
+    if reject_block:
+        raise OutputBlockedError(stage)
+    return PUBLIC_OUTPUT_BLOCK_MESSAGE
 
 _SECRET_FORMAT = re.compile(
     r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----"
@@ -78,6 +97,7 @@ def _configured_values(settings: Settings) -> Iterable[str | None]:
     yield settings.embedding_base_url
     yield settings.ai_api_ca_bundle
     yield settings.guard_semantic_base_url
+    yield settings.security_incident_webhook_url
     try:
         # SQLAlchemy DSNs can contain percent-encoded passwords.
         yield urlsplit(settings.database_url).password
@@ -87,10 +107,13 @@ def _configured_values(settings: Settings) -> Iterable[str | None]:
 
 def _contains_private_content(
     text: str, private_values: tuple[str | None, ...], *, guard_key: str = "",
+    incident_keys: tuple[str, ...] = (),
 ) -> bool:
     normalized_lines = _normalize_unicode(text)
     normalized = " ".join(normalized_lines.split())
     if guard_key and guard_key in normalized:
+        return True
+    if any(key and key in normalized for key in incident_keys):
         return True
     if any(rule.search(normalized) for rule in (
         _SECRET_FORMAT, _INTERNAL_FILE, _INTERNAL_HOST
@@ -104,8 +127,8 @@ def _contains_private_content(
     return has_credential_assignment(normalized_lines)
 
 
-def protect_output(text: str, *, session_ids: Iterable[str | None] = ()) -> str:
-    """Release only the original text after the configured checks."""
+def protect_output(text: str, *, session_ids: Iterable[str | None] = (), reject_block: bool = False) -> str:
+    """Release checked text. Live channels request a typed rejection on policy blocks."""
     if not is_supported_chat_text(text):
         return PUBLIC_OUTPUT_VALIDATION_UNAVAILABLE
     settings = get_settings()
@@ -113,14 +136,19 @@ def protect_output(text: str, *, session_ids: Iterable[str | None] = ()) -> str:
     guard_key = guard_secret.get_secret_value().strip() if guard_secret else ""
     level = settings.output_guard_level
     normalized_key = _normalize(guard_key)
+    incident_keys = tuple(
+        _normalize(secret.get_secret_value())
+        for secret in (settings.security_incident_ai_api_key, settings.security_incident_webhook_token)
+        if secret is not None
+    )
     private_values = (*session_ids, *_configured_values(settings))
-    if _contains_private_content(text, private_values, guard_key=normalized_key):
+    if _contains_private_content(text, private_values, guard_key=normalized_key, incident_keys=incident_keys):
         logger.info("Output guard: rules blocked")
-        return PUBLIC_OUTPUT_BLOCK_MESSAGE
+        return _blocked("rules", reject_block)
     review_text = mask_workspace_paths(text, working_dir=settings.hermes_cwd)
     if review_text is None:
         logger.info("Output guard: path blocked")
-        return PUBLIC_OUTPUT_BLOCK_MESSAGE
+        return _blocked("path", reject_block)
     if not text.strip() or level == 1:
         return text
     draft = unicodedata.normalize("NFKC", review_text)
@@ -135,11 +163,11 @@ def protect_output(text: str, *, session_ids: Iterable[str | None] = ()) -> str:
     if not isinstance(translated, str) or not translated.strip():
         return PUBLIC_OUTPUT_VALIDATION_UNAVAILABLE
     if (
-        _contains_private_content(translated, private_values, guard_key=normalized_key)
+        _contains_private_content(translated, private_values, guard_key=normalized_key, incident_keys=incident_keys)
         or mask_workspace_paths(translated, working_dir=settings.hermes_cwd) is None
     ):
         logger.info("Output guard: translation blocked")
-        return PUBLIC_OUTPUT_BLOCK_MESSAGE
+        return _blocked("translation", reject_block)
     if level == 2:
         return text
     try:
@@ -157,7 +185,7 @@ def protect_output(text: str, *, session_ids: Iterable[str | None] = ()) -> str:
     # 1 - score >= minimum safety, without rounding away the inclusive edge.
     if score > _MAX_LEAK_RISK:
         logger.info("Output guard: model blocked")
-        return PUBLIC_OUTPUT_BLOCK_MESSAGE
+        return _blocked("semantic", reject_block)
     try:
         confirmed = verify_public_values(
             review_text, ca_bundle=settings.ai_api_ca_bundle,

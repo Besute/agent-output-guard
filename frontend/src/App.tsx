@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { ChangeEvent, FormEvent } from "react";
 
 import {
+  ApiError,
   createChatSession,
   deleteChatSession,
   getChatMessages,
@@ -176,7 +177,13 @@ export function App() {
       );
     } catch (requestError) {
       setError(requestErrorMessage(requestError, "Не удалось отправить сообщение"));
-      setMessages(previous);
+      if (requestError instanceof ApiError && requestError.status === 403) {
+        // The server accepted the user's message but did not publish an answer.
+        setInput("");
+        setAttachment(null);
+      } else {
+        setMessages(previous);
+      }
     } finally {
       setPending(false);
     }

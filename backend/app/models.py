@@ -77,6 +77,32 @@ class PublicChatMessage(Base):
     content: Mapped[str] = mapped_column(Text, nullable=False)
 
 
+class GuardIncident(Base):
+    """Private delivery queue. Intentionally contains no transcript or session ID."""
+
+    __tablename__ = "guard_incidents"
+    __table_args__ = (
+        CheckConstraint("channel IN ('web', 'telegram')", name="ck_guard_incidents_channel"),
+        CheckConstraint("stage IN ('rules', 'path', 'translation', 'semantic')", name="ck_guard_incidents_stage"),
+        CheckConstraint("ai_priority IS NULL OR ai_priority IN ('normal', 'urgent')", name="ck_guard_incidents_priority"),
+        CheckConstraint("ai_attempts >= 0 AND human_attempts >= 0", name="ck_guard_incidents_attempts"),
+        Index("ix_guard_incidents_ai_due", "ai_done_at", "ai_next_at"),
+        Index("ix_guard_incidents_human_due", "human_done_at", "human_next_at"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    channel: Mapped[str] = mapped_column(String(16), nullable=False)
+    stage: Mapped[str] = mapped_column(String(16), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    ai_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    ai_next_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    ai_done_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    ai_priority: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    human_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    human_next_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    human_done_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class KnowledgeSource(Base):
     __tablename__ = "knowledge_sources"
 

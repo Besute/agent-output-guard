@@ -11,6 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.config import get_settings
 from app.db import engine
 from app.hermes_client import hermes_manager
+from app.incident_dispatch import run_incident_dispatch
 from app.mcp_tools import mcp
 from app.routers import chat
 from app.telegram_service import telegram_service
@@ -35,13 +36,17 @@ async def lifespan(app: FastAPI):
     async with mcp_app.lifespan(app):
         await telegram_service.start()
         reaper = asyncio.create_task(hermes_manager.reap_idle(), name="mai-agent-hermes-reaper")
+        incident_dispatch = asyncio.create_task(run_incident_dispatch(), name="mai-agent-incident-dispatch")
         try:
             yield
         finally:
             await telegram_service.stop()
             reaper.cancel()
+            incident_dispatch.cancel()
             with suppress(asyncio.CancelledError):
                 await reaper
+            with suppress(asyncio.CancelledError):
+                await incident_dispatch
             await hermes_manager.close_all()
 
 

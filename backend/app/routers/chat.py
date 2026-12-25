@@ -22,7 +22,7 @@ from app.config import get_settings
 from app.db import get_db
 from app.hermes_client import HermesUnavailableError, hermes_manager, with_image_instruction
 from app.models import AgentSession
-from app.output_guard import PUBLIC_AGENT_UNAVAILABLE, protect_output
+from app.output_guard import PUBLIC_AGENT_UNAVAILABLE, OutputBlockedError, protect_output
 from app.public_history import (
     PublicHistoryUnavailableError,
     append_public_turn,
@@ -31,6 +31,7 @@ from app.public_history import (
     ensure_public_history,
     history_lock,
     read_public_history,
+    record_blocked_turn,
 )
 
 router = APIRouter(prefix="/chat", tags=["chat"])
@@ -176,9 +177,18 @@ async def send_message(
                     session.hermes_session_id = used_hermes_session_id
                     commit_public_history(db)
                 raise HTTPException(status_code=502, detail="Не удалось получить ответ. Попробуйте позже.")
-            public_answer = await run_in_threadpool(
-                protect_output, response, session_ids=(previous_hermes_session_id, used_hermes_session_id),
-            )
+            try:
+                public_answer = await run_in_threadpool(
+                    protect_output, response, reject_block=True,
+                    session_ids=(previous_hermes_session_id, used_hermes_session_id),
+                )
+            except OutputBlockedError as blocked:
+                session = _session_or_404(db, session_id)
+                if used_hermes_session_id and used_hermes_session_id != previous_hermes_session_id:
+                    session.hermes_session_id = used_hermes_session_id
+                record_blocked_turn(db, session, payload.content, blocked.stage)
+                # This is a transport error, not an assistant message.
+                raise HTTPException(status_code=403, detail="Ответ не опубликован.") from None
             session = _session_or_404(db, session_id)
             if used_hermes_session_id and used_hermes_session_id != previous_hermes_session_id:
                 session.hermes_session_id = used_hermes_session_id

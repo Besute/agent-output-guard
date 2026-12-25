@@ -49,6 +49,11 @@ class Settings(BaseSettings):
     guard_semantic_model: str = ""
     guard_semantic_auth: str = ""
     guard_semantic_options: str = ""
+    # Incident recipients are separate from the public agent and Guard.
+    security_incident_ai_api_key: SecretStr | None = None
+    security_incident_ai_model: str = "DeepSeek-V4-Flash"
+    security_incident_webhook_url: str = ""
+    security_incident_webhook_token: SecretStr | None = None
     # Data architecture: three independent databases on the same Postgres
     # server. The service DB stores operational data and public chat messages,
     # not the agent's private transcript. The agent's own database

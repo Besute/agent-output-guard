@@ -240,10 +240,7 @@ def test_telegram_filters_assembled_reply_before_sending_any_part(client, monkey
     monkeypatch.setattr(hermes_manager, "prompt", prompt)
     asyncio.run(tg_module.telegram_service._handle_update("token", _update(1, 42, "Вопрос")))
 
-    assert fake.sent == [
-        "Не могу показать этот ответ: он содержит служебные сведения. "
-        "Уточните вопрос о поступлении в МАИ."
-    ]
+    assert fake.sent == []
 
 
 @pytest.mark.parametrize("character", ["\x00", "\ud800"], ids=["nul", "surrogate"])
@@ -289,11 +286,13 @@ def test_telegram_long_public_reply_is_delivered_unchanged(client, monkeypatch):
     assert "".join(fake.sent) == reply
 
 
-def test_telegram_history_stores_exact_guard_result_and_new_clears_it(client, monkeypatch):
+def test_telegram_block_sends_nothing_and_is_not_replayed(client, monkeypatch):
     import asyncio
     from unittest.mock import AsyncMock
 
-    from app.output_guard import PUBLIC_OUTPUT_BLOCK_MESSAGE
+    from sqlalchemy import select
+    from app.models import GuardIncident
+    from app.telegram_checkpoint import read_checkpoint
 
     _mock_hermes(monkeypatch, hermes_session_id="fixture-telegram-private-session")
     fake = FakeBotAPI()
@@ -306,17 +305,24 @@ def test_telegram_history_stores_exact_guard_result_and_new_clears_it(client, mo
 
     monkeypatch.setattr(hermes_manager, "prompt", prompt)
     service = tg_module.telegram_service
-    asyncio.run(service._handle_update("token", _update(1, 42, "Учебный вопрос")))
-    assert fake.sent == [PUBLIC_OUTPUT_BLOCK_MESSAGE]
+    update = _update(1, 42, "Учебный вопрос")
+    assert asyncio.run(service._process_updates("token", "fixture-bot", [update], 0, 0)) == (2, 0)
+    assert fake.sent == []
     session = _telegram_sessions(42)[0]
     with SessionLocal() as db:
         assert read_public_history(db, session.id) == [
             {"role": "user", "content": "Учебный вопрос"},
-            {"role": "assistant", "content": fake.sent[0]},
         ]
+        incident = db.scalars(select(GuardIncident)).one()
+        assert (incident.channel, incident.stage) == ("telegram", "rules")
+    checkpoint = read_checkpoint("fixture-bot")
+    assert checkpoint == (2, 0)
+    asyncio.run(service._process_updates("token", "fixture-bot", [update], *checkpoint))
+    assert fake.sent == []
     asyncio.run(service._handle_update("token", _update(2, 42, " \t/new\n ")))
     with SessionLocal() as db:
         assert read_public_history(db, session.id) == []
+        assert db.scalars(select(GuardIncident)).one().id == incident.id
     history.assert_not_called()
 
 

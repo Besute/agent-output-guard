@@ -159,10 +159,10 @@ def test_web_reply_does_not_include_internal_session_id(client, monkeypatch):
     session_id = client.post("/chat/sessions", json={}).json()["id"]
     response = client.post(f"/chat/sessions/{session_id}/messages", json={"content": "Вопрос"})
 
-    assert response.status_code == 200
+    assert response.status_code == 403
     assert "гермес" not in response.text.casefold()
     assert "hermes-abc-123" not in response.text
-    assert response.json()["role"] == "assistant"
+    assert response.json() == {"detail": "Ответ не опубликован."}
 
 
 def test_send_message_with_image_passes_content_blocks(client, monkeypatch):
