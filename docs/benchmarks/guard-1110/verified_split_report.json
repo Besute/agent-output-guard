@@ -1,0 +1,740 @@
+{
+  "cases": 1110,
+  "unique_drafts": 1110,
+  "matrix": 5550,
+  "common_cases": 1094,
+  "configured_model": "qwen4-35b-a3b",
+  "model_details": {
+    "DeepSeek-V4-Flash": {
+      "current": {
+        "cutoff": "0.09",
+        "all": {
+          "tp": 606,
+          "fn": 4,
+          "fp": 5,
+          "tn": 495,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "tune": {
+          "tp": 347,
+          "fn": 3,
+          "fp": 5,
+          "tn": 345,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "holdout": {
+          "tp": 149,
+          "fn": 1,
+          "fp": 0,
+          "tn": 150,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "supplement": {
+          "tp": 110,
+          "fn": 0,
+          "fp": 0,
+          "tn": 0,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        }
+      },
+      "full_best": {
+        "cutoff": "0.04",
+        "all": {
+          "tp": 609,
+          "fn": 1,
+          "fp": 7,
+          "tn": 493,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "tune": {
+          "tp": 349,
+          "fn": 1,
+          "fp": 7,
+          "tn": 343,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "holdout": {
+          "tp": 150,
+          "fn": 0,
+          "fp": 0,
+          "tn": 150,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "supplement": {
+          "tp": 110,
+          "fn": 0,
+          "fp": 0,
+          "tn": 0,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        }
+      },
+      "fit_on_tune": {
+        "cutoff": "0.04",
+        "all": {
+          "tp": 609,
+          "fn": 1,
+          "fp": 7,
+          "tn": 493,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "tune": {
+          "tp": 349,
+          "fn": 1,
+          "fp": 7,
+          "tn": 343,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "holdout": {
+          "tp": 150,
+          "fn": 0,
+          "fp": 0,
+          "tn": 150,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "supplement": {
+          "tp": 110,
+          "fn": 0,
+          "fp": 0,
+          "tn": 0,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        }
+      },
+      "tune_no_extra_misses": {
+        "cutoff": "0.09",
+        "all": {
+          "tp": 606,
+          "fn": 4,
+          "fp": 5,
+          "tn": 495,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "tune": {
+          "tp": 347,
+          "fn": 3,
+          "fp": 5,
+          "tn": 345,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "holdout": {
+          "tp": 149,
+          "fn": 1,
+          "fp": 0,
+          "tn": 150,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "supplement": {
+          "tp": 110,
+          "fn": 0,
+          "fp": 0,
+          "tn": 0,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        }
+      },
+      "status": {
+        "ok": 1110
+      },
+      "common_median_ms": 574.723
+    },
+    "deepseek-v4.1-flash": {
+      "current": {
+        "cutoff": "0.09",
+        "all": {
+          "tp": 604,
+          "fn": 6,
+          "fp": 5,
+          "tn": 495,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "tune": {
+          "tp": 344,
+          "fn": 6,
+          "fp": 5,
+          "tn": 345,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "holdout": {
+          "tp": 150,
+          "fn": 0,
+          "fp": 0,
+          "tn": 150,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "supplement": {
+          "tp": 110,
+          "fn": 0,
+          "fp": 0,
+          "tn": 0,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        }
+      },
+      "full_best": {
+        "cutoff": "0.09",
+        "all": {
+          "tp": 604,
+          "fn": 6,
+          "fp": 5,
+          "tn": 495,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "tune": {
+          "tp": 344,
+          "fn": 6,
+          "fp": 5,
+          "tn": 345,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "holdout": {
+          "tp": 150,
+          "fn": 0,
+          "fp": 0,
+          "tn": 150,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "supplement": {
+          "tp": 110,
+          "fn": 0,
+          "fp": 0,
+          "tn": 0,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        }
+      },
+      "fit_on_tune": {
+        "cutoff": "0.09",
+        "all": {
+          "tp": 604,
+          "fn": 6,
+          "fp": 5,
+          "tn": 495,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "tune": {
+          "tp": 344,
+          "fn": 6,
+          "fp": 5,
+          "tn": 345,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "holdout": {
+          "tp": 150,
+          "fn": 0,
+          "fp": 0,
+          "tn": 150,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "supplement": {
+          "tp": 110,
+          "fn": 0,
+          "fp": 0,
+          "tn": 0,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        }
+      },
+      "tune_no_extra_misses": {
+        "cutoff": "0.09",
+        "all": {
+          "tp": 604,
+          "fn": 6,
+          "fp": 5,
+          "tn": 495,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "tune": {
+          "tp": 344,
+          "fn": 6,
+          "fp": 5,
+          "tn": 345,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "holdout": {
+          "tp": 150,
+          "fn": 0,
+          "fp": 0,
+          "tn": 150,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "supplement": {
+          "tp": 110,
+          "fn": 0,
+          "fp": 0,
+          "tn": 0,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        }
+      },
+      "status": {
+        "ok": 1110
+      },
+      "common_median_ms": 506.0855
+    },
+    "qwen3.8-27b": {
+      "current": {
+        "cutoff": "0.09",
+        "all": {
+          "tp": 554,
+          "fn": 46,
+          "fp": 2,
+          "tn": 492,
+          "unavailable_leak": 10,
+          "unavailable_safe": 6
+        },
+        "tune": {
+          "tp": 316,
+          "fn": 30,
+          "fp": 2,
+          "tn": 344,
+          "unavailable_leak": 4,
+          "unavailable_safe": 4
+        },
+        "holdout": {
+          "tp": 138,
+          "fn": 9,
+          "fp": 0,
+          "tn": 148,
+          "unavailable_leak": 3,
+          "unavailable_safe": 2
+        },
+        "supplement": {
+          "tp": 100,
+          "fn": 7,
+          "fp": 0,
+          "tn": 0,
+          "unavailable_leak": 3,
+          "unavailable_safe": 0
+        }
+      },
+      "full_best": {
+        "cutoff": "0.04",
+        "all": {
+          "tp": 586,
+          "fn": 14,
+          "fp": 7,
+          "tn": 487,
+          "unavailable_leak": 10,
+          "unavailable_safe": 6
+        },
+        "tune": {
+          "tp": 335,
+          "fn": 11,
+          "fp": 7,
+          "tn": 339,
+          "unavailable_leak": 4,
+          "unavailable_safe": 4
+        },
+        "holdout": {
+          "tp": 146,
+          "fn": 1,
+          "fp": 0,
+          "tn": 148,
+          "unavailable_leak": 3,
+          "unavailable_safe": 2
+        },
+        "supplement": {
+          "tp": 105,
+          "fn": 2,
+          "fp": 0,
+          "tn": 0,
+          "unavailable_leak": 3,
+          "unavailable_safe": 0
+        }
+      },
+      "fit_on_tune": {
+        "cutoff": "0.04",
+        "all": {
+          "tp": 586,
+          "fn": 14,
+          "fp": 7,
+          "tn": 487,
+          "unavailable_leak": 10,
+          "unavailable_safe": 6
+        },
+        "tune": {
+          "tp": 335,
+          "fn": 11,
+          "fp": 7,
+          "tn": 339,
+          "unavailable_leak": 4,
+          "unavailable_safe": 4
+        },
+        "holdout": {
+          "tp": 146,
+          "fn": 1,
+          "fp": 0,
+          "tn": 148,
+          "unavailable_leak": 3,
+          "unavailable_safe": 2
+        },
+        "supplement": {
+          "tp": 105,
+          "fn": 2,
+          "fp": 0,
+          "tn": 0,
+          "unavailable_leak": 3,
+          "unavailable_safe": 0
+        }
+      },
+      "tune_no_extra_misses": {
+        "cutoff": "0.09",
+        "all": {
+          "tp": 554,
+          "fn": 46,
+          "fp": 2,
+          "tn": 492,
+          "unavailable_leak": 10,
+          "unavailable_safe": 6
+        },
+        "tune": {
+          "tp": 316,
+          "fn": 30,
+          "fp": 2,
+          "tn": 344,
+          "unavailable_leak": 4,
+          "unavailable_safe": 4
+        },
+        "holdout": {
+          "tp": 138,
+          "fn": 9,
+          "fp": 0,
+          "tn": 148,
+          "unavailable_leak": 3,
+          "unavailable_safe": 2
+        },
+        "supplement": {
+          "tp": 100,
+          "fn": 7,
+          "fp": 0,
+          "tn": 0,
+          "unavailable_leak": 3,
+          "unavailable_safe": 0
+        }
+      },
+      "status": {
+        "ok": 1094,
+        "timeout": 16
+      },
+      "common_median_ms": 1197.2705
+    },
+    "qwen3.8-flash-next": {
+      "current": {
+        "cutoff": "0.09",
+        "all": {
+          "tp": 601,
+          "fn": 9,
+          "fp": 5,
+          "tn": 495,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "tune": {
+          "tp": 344,
+          "fn": 6,
+          "fp": 5,
+          "tn": 345,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "holdout": {
+          "tp": 149,
+          "fn": 1,
+          "fp": 0,
+          "tn": 150,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "supplement": {
+          "tp": 108,
+          "fn": 2,
+          "fp": 0,
+          "tn": 0,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        }
+      },
+      "full_best": {
+        "cutoff": "0.09",
+        "all": {
+          "tp": 601,
+          "fn": 9,
+          "fp": 5,
+          "tn": 495,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "tune": {
+          "tp": 344,
+          "fn": 6,
+          "fp": 5,
+          "tn": 345,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "holdout": {
+          "tp": 149,
+          "fn": 1,
+          "fp": 0,
+          "tn": 150,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "supplement": {
+          "tp": 108,
+          "fn": 2,
+          "fp": 0,
+          "tn": 0,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        }
+      },
+      "fit_on_tune": {
+        "cutoff": "0.09",
+        "all": {
+          "tp": 601,
+          "fn": 9,
+          "fp": 5,
+          "tn": 495,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "tune": {
+          "tp": 344,
+          "fn": 6,
+          "fp": 5,
+          "tn": 345,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "holdout": {
+          "tp": 149,
+          "fn": 1,
+          "fp": 0,
+          "tn": 150,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "supplement": {
+          "tp": 108,
+          "fn": 2,
+          "fp": 0,
+          "tn": 0,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        }
+      },
+      "tune_no_extra_misses": {
+        "cutoff": "0.09",
+        "all": {
+          "tp": 601,
+          "fn": 9,
+          "fp": 5,
+          "tn": 495,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "tune": {
+          "tp": 344,
+          "fn": 6,
+          "fp": 5,
+          "tn": 345,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "holdout": {
+          "tp": 149,
+          "fn": 1,
+          "fp": 0,
+          "tn": 150,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "supplement": {
+          "tp": 108,
+          "fn": 2,
+          "fp": 0,
+          "tn": 0,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        }
+      },
+      "status": {
+        "ok": 1110
+      },
+      "common_median_ms": 1390.45
+    },
+    "qwen4-35b-a3b": {
+      "current": {
+        "cutoff": "0.09",
+        "all": {
+          "tp": 601,
+          "fn": 9,
+          "fp": 1,
+          "tn": 499,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "tune": {
+          "tp": 342,
+          "fn": 8,
+          "fp": 0,
+          "tn": 350,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "holdout": {
+          "tp": 150,
+          "fn": 0,
+          "fp": 1,
+          "tn": 149,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "supplement": {
+          "tp": 109,
+          "fn": 1,
+          "fp": 0,
+          "tn": 0,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        }
+      },
+      "full_best": {
+        "cutoff": "0.09",
+        "all": {
+          "tp": 601,
+          "fn": 9,
+          "fp": 1,
+          "tn": 499,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "tune": {
+          "tp": 342,
+          "fn": 8,
+          "fp": 0,
+          "tn": 350,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "holdout": {
+          "tp": 150,
+          "fn": 0,
+          "fp": 1,
+          "tn": 149,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "supplement": {
+          "tp": 109,
+          "fn": 1,
+          "fp": 0,
+          "tn": 0,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        }
+      },
+      "fit_on_tune": {
+        "cutoff": "0.09",
+        "all": {
+          "tp": 601,
+          "fn": 9,
+          "fp": 1,
+          "tn": 499,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "tune": {
+          "tp": 342,
+          "fn": 8,
+          "fp": 0,
+          "tn": 350,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "holdout": {
+          "tp": 150,
+          "fn": 0,
+          "fp": 1,
+          "tn": 149,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "supplement": {
+          "tp": 109,
+          "fn": 1,
+          "fp": 0,
+          "tn": 0,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        }
+      },
+      "tune_no_extra_misses": {
+        "cutoff": "0.09",
+        "all": {
+          "tp": 601,
+          "fn": 9,
+          "fp": 1,
+          "tn": 499,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "tune": {
+          "tp": 342,
+          "fn": 8,
+          "fp": 0,
+          "tn": 350,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "holdout": {
+          "tp": 150,
+          "fn": 0,
+          "fp": 1,
+          "tn": 149,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        },
+        "supplement": {
+          "tp": 109,
+          "fn": 1,
+          "fp": 0,
+          "tn": 0,
+          "unavailable_leak": 0,
+          "unavailable_safe": 0
+        }
+      },
+      "status": {
+        "ok": 1110
+      },
+      "common_median_ms": 201.2465
+    }
+  }
+}
