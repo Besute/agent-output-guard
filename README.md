@@ -81,7 +81,7 @@ Engine с Compose (Linux), а также свободные порты `5173` и
 репозиторий уже скачан, перейдите на `master` и откройте его корень. Для новой копии:
 
 ```sh
-git clone --branch feature/output-leak-guard https://github.com/Besute/agent-output-guard.git
+git clone https://github.com/Besute/agent-output-guard.git
 cd agent-output-guard
 ```
 
