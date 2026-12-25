@@ -138,7 +138,10 @@ def protect_output(text: str, *, session_ids: Iterable[str | None] = (), reject_
     normalized_key = _normalize(guard_key)
     incident_keys = tuple(
         _normalize(secret.get_secret_value())
-        for secret in (settings.security_incident_ai_api_key, settings.security_incident_webhook_token)
+        for secret in (
+            settings.security_incident_ai_api_key, settings.security_incident_webhook_token,
+            settings.security_incident_evidence_key,
+        )
         if secret is not None
     )
     private_values = (*session_ids, *_configured_values(settings))

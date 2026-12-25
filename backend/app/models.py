@@ -78,7 +78,7 @@ class PublicChatMessage(Base):
 
 
 class GuardIncident(Base):
-    """Private delivery queue. Intentionally contains no transcript or session ID."""
+    """Private delivery queue; blocked drafts are encrypted evidence only."""
 
     __tablename__ = "guard_incidents"
     __table_args__ = (
@@ -101,6 +101,7 @@ class GuardIncident(Base):
     human_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     human_next_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     human_done_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    encrypted_draft: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class KnowledgeSource(Base):

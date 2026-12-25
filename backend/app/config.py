@@ -54,6 +54,10 @@ class Settings(BaseSettings):
     security_incident_ai_model: str = "DeepSeek-V4-Flash"
     security_incident_webhook_url: str = ""
     security_incident_webhook_token: SecretStr | None = None
+    # Fernet key for the encrypted blocked-output evidence envelope. Keep it
+    # separate from all Hermes and Guard credentials.
+    security_incident_evidence_key: SecretStr | None = None
+    security_incident_share_blocked_output: bool = False
     # Data architecture: three independent databases on the same Postgres
     # server. The service DB stores operational data and public chat messages,
     # not the agent's private transcript. The agent's own database

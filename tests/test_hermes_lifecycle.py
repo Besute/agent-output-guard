@@ -72,6 +72,9 @@ def test_hermes_subprocess_inherits_only_agent_configuration(monkeypatch):
     private = {
         "DATABASE_URL": "synthetic-backend-database-url",
         "GUARD_SEMANTIC_API_KEY": "synthetic-guard-key",
+        "SECURITY_INCIDENT_AI_API_KEY": "synthetic-incident-ai-key",
+        "SECURITY_INCIDENT_WEBHOOK_TOKEN": "synthetic-officer-token",
+        "SECURITY_INCIDENT_EVIDENCE_KEY": "synthetic-encryption-key",
         "TELEGRAM_BOT_TOKEN": "synthetic-bot-token",
         "PGPASSWORD": "synthetic-db-password",
         "UNRELATED_SETTING": "synthetic-parent-value",

@@ -186,7 +186,7 @@ async def send_message(
                 session = _session_or_404(db, session_id)
                 if used_hermes_session_id and used_hermes_session_id != previous_hermes_session_id:
                     session.hermes_session_id = used_hermes_session_id
-                record_blocked_turn(db, session, payload.content, blocked.stage)
+                record_blocked_turn(db, session, payload.content, blocked.stage, draft=response)
                 # This is a transport error, not an assistant message.
                 raise HTTPException(status_code=403, detail="Ответ не опубликован.") from None
             session = _session_or_404(db, session_id)

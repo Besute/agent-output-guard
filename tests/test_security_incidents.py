@@ -3,6 +3,7 @@
 from decimal import Decimal
 from unittest.mock import AsyncMock, Mock
 
+from cryptography.fernet import Fernet
 import pytest
 from sqlalchemy import select
 
@@ -39,6 +40,28 @@ def test_web_block_rejects_answer_and_records_incident(client, stub_agent):
     stub_agent.assert_awaited_once()
 
 
+def test_web_keeps_exact_blocked_draft_only_as_encrypted_evidence(client, stub_agent, monkeypatch):
+    from app import public_history
+
+    key = Fernet.generate_key()
+    monkeypatch.setattr(public_history, "get_settings", lambda: Settings(
+        _env_file=None, security_incident_evidence_key=key.decode("ascii"),
+        security_incident_share_blocked_output=True,
+    ))
+    draft = "  Пароль: synthetic-evidence-42.\n<em>Пример</em>  "
+    stub_agent.return_value = (draft, "fixture-private-session")
+    sid = client.post('/chat/sessions', json={}).json()['id']
+    path = f'/chat/sessions/{sid}/messages'
+    reply = client.post(path, json={'content': 'Учебный вопрос'})
+    assert reply.status_code == 403
+    assert 'synthetic-evidence-42' not in reply.text
+    assert client.get(path).json() == [{'role': 'user', 'content': 'Учебный вопрос'}]
+    with SessionLocal() as db:
+        incident = db.scalars(select(GuardIncident)).one()
+        assert incident.encrypted_draft is not None and draft not in incident.encrypted_draft
+        assert Fernet(key).decrypt(incident.encrypted_draft.encode('ascii')).decode('utf-8') == draft
+
+
 def test_semantic_block_is_distinguished_from_validation_failure(client, stub_agent, monkeypatch):
     stub_agent.return_value = ('Ответ на учебный вопрос.', 'fixture-private-session')
     settings = Settings(_env_file=None, guard_level='3', guard_semantic_api_key='fixture-judge-credential')
@@ -69,7 +92,9 @@ def test_literal_refusal_is_not_an_incident(client, stub_agent):
         assert db.scalars(select(GuardIncident)).all() == []
 
 
-@pytest.mark.parametrize("field", ["security_incident_ai_api_key", "security_incident_webhook_token"])
+@pytest.mark.parametrize("field", [
+    "security_incident_ai_api_key", "security_incident_webhook_token", "security_incident_evidence_key",
+])
 def test_incident_credentials_never_leave_guard(monkeypatch, field):
     value = "synthetic-officer-credential-32714"
     settings = Settings(_env_file=None, guard_level="1", **{field: value})

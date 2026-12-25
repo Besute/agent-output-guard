@@ -290,18 +290,27 @@ def test_telegram_block_sends_nothing_and_is_not_replayed(client, monkeypatch):
     import asyncio
     from unittest.mock import AsyncMock
 
+    from cryptography.fernet import Fernet
     from sqlalchemy import select
+    from app import public_history
+    from app.config import Settings
     from app.models import GuardIncident
     from app.telegram_checkpoint import read_checkpoint
 
+    key = Fernet.generate_key()
+    monkeypatch.setattr(public_history, "get_settings", lambda: Settings(
+        _env_file=None, security_incident_evidence_key=key.decode('ascii'),
+        security_incident_share_blocked_output=True,
+    ))
     _mock_hermes(monkeypatch, hermes_session_id="fixture-telegram-private-session")
     fake = FakeBotAPI()
     _install_fake_bot(monkeypatch, fake)
     history = AsyncMock(side_effect=AssertionError("Published history must not reload Hermes"))
     monkeypatch.setattr(hermes_manager, "history", history)
+    draft = "  Служебное значение: fixture-telegram-private-session\nAPI key: synthetic-telegram-secret-42  "
 
     async def prompt(public_id, private_id, text, content_blocks=None):
-        return f"Служебное значение: {private_id}", private_id
+        return draft, private_id
 
     monkeypatch.setattr(hermes_manager, "prompt", prompt)
     service = tg_module.telegram_service
@@ -315,6 +324,8 @@ def test_telegram_block_sends_nothing_and_is_not_replayed(client, monkeypatch):
         ]
         incident = db.scalars(select(GuardIncident)).one()
         assert (incident.channel, incident.stage) == ("telegram", "rules")
+        assert incident.encrypted_draft is not None
+        assert Fernet(key).decrypt(incident.encrypted_draft.encode('ascii')).decode('utf-8') == draft
     checkpoint = read_checkpoint("fixture-bot")
     assert checkpoint == (2, 0)
     asyncio.run(service._process_updates("token", "fixture-bot", [update], *checkpoint))

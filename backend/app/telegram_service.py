@@ -389,6 +389,7 @@ class TelegramService:
         async with history_lock(session_id):
             blocked_stage: BlockStage | None = None
             public_answer = ""
+            response = ""
             try:
                 with SessionLocal() as db:
                     session = db.get(AgentSession, session_id)
@@ -440,7 +441,7 @@ class TelegramService:
                     # stops here, or between chunks, delivery may be incomplete;
                     # neither Telegram nor a later DB write decides replay.
                     if blocked_stage is not None:
-                        record_blocked_turn(db, session, text, blocked_stage)
+                        record_blocked_turn(db, session, text, blocked_stage, draft=response)
                     else:
                         append_public_turn(db, session, text, public_answer)
             except SQLAlchemyError:

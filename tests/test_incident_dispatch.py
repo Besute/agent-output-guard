@@ -7,6 +7,8 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from cryptography.fernet import Fernet
+from pydantic import SecretStr
 from sqlalchemy import event
 
 from app import incident_dispatch
@@ -98,6 +100,125 @@ def test_ai_and_human_receive_only_minimal_incident_metadata():
     assert human_request.headers["authorization"] == "Bearer human-secret"
     assert human_request.headers["idempotency-key"] == str(incident_id)
     assert "x-api-key" not in human_request.headers
+
+
+def test_configured_destinations_receive_exact_encrypted_draft_and_queue_purges_it(caplog):
+    now = datetime(2026, 12, 25, 10, 0, tzinfo=timezone.utc)
+    incident_id = add_incident(now)
+    key = Fernet.generate_key()
+    draft = '  Строка\n<em>синтетический-черновик</em> "цитата"  '
+    with SessionLocal.begin() as db:
+        db.get(IncidentModel, incident_id).encrypted_draft = Fernet(key).encrypt(
+            draft.encode('utf-8'),
+        ).decode('ascii')
+    config = settings()
+    config.security_incident_evidence_key = SecretStr(key.decode('ascii'))
+    config.security_incident_share_blocked_output = True
+    received = {}
+
+    def handler(request):
+        payload = json.loads(request.content)
+        if 'messages' in payload:
+            assert 'tools' not in payload
+            payload = json.loads(payload['messages'][1]['content'])
+        received[request.url.host] = payload
+        return response_for(request)
+
+    asyncio.run(incident_dispatch.dispatch_once(
+        settings=config, now=now, transport=httpx.MockTransport(handler),
+    ))
+    expected = {'id': str(incident_id), 'channel': 'web', 'stage': 'semantic',
+                'time': '2026-12-25T09:58:00Z', 'blocked_output': draft}
+    assert received == {'api-ai.mai.ru': expected, 'on-duty.example.test': expected}
+    row = get_incident(incident_id)
+    assert row.ai_done_at and row.human_done_at and row.encrypted_draft is None
+    assert 'синтетический-черновик' not in caplog.text
+
+
+def test_evidence_retained_until_both_destinations_accept_it():
+    now = datetime(2026, 12, 25, 10, 0, tzinfo=timezone.utc)
+    incident_id = add_incident(now)
+    key = Fernet.generate_key()
+    draft = 'synthetic exact blocked response'
+    ciphertext = Fernet(key).encrypt(draft.encode()).decode('ascii')
+    with SessionLocal.begin() as db:
+        db.get(IncidentModel, incident_id).encrypted_draft = ciphertext
+    config = settings()
+    config.security_incident_evidence_key = SecretStr(key.decode('ascii'))
+    config.security_incident_share_blocked_output = True
+    observed = []
+
+    def handler(request):
+        observed.append(request.url.host)
+        if request.url.host != 'api-ai.mai.ru':
+            assert json.loads(request.content)['blocked_output'] == draft
+            if observed.count(request.url.host) == 1:
+                return httpx.Response(503)
+        return response_for(request)
+
+    def dispatch(when):
+        asyncio.run(incident_dispatch.dispatch_once(
+            settings=config, now=when, transport=httpx.MockTransport(handler),
+        ))
+
+    dispatch(now)
+    row = get_incident(incident_id)
+    assert row.ai_done_at and row.human_done_at is None
+    assert row.encrypted_draft == ciphertext
+    dispatch(row.human_next_at.replace(tzinfo=timezone.utc))
+    row = get_incident(incident_id)
+    assert row.human_done_at and row.encrypted_draft is None
+    assert observed.count('api-ai.mai.ru') == 1
+    assert observed.count('on-duty.example.test') == 2
+
+
+def test_pending_evidence_is_not_sent_when_sharing_is_disabled(caplog):
+    now = datetime(2026, 12, 25, 10, 0, tzinfo=timezone.utc)
+    incident_id = add_incident(now)
+    ciphertext = Fernet(Fernet.generate_key()).encrypt(b'synthetic evidence').decode('ascii')
+    with SessionLocal.begin() as db:
+        db.get(IncidentModel, incident_id).encrypted_draft = ciphertext
+    config = settings()
+    config.security_incident_share_blocked_output = False
+    config.security_incident_evidence_key = SecretStr(Fernet.generate_key().decode('ascii'))
+    requests = []
+    def observe_request(request):
+        payload = json.loads(request.content)
+        if 'messages' in payload:
+            payload = json.loads(payload['messages'][1]['content'])
+        requests.append(payload)
+        return response_for(request)
+    asyncio.run(incident_dispatch.dispatch_once(
+        settings=config, now=now, transport=httpx.MockTransport(observe_request),
+    ))
+    row = get_incident(incident_id)
+    assert row.ai_done_at and row.human_done_at
+    assert row.encrypted_draft is None
+    assert len(requests) == 2
+    assert all('blocked_output' not in payload for payload in requests)
+    assert ciphertext not in caplog.text
+
+
+def test_wrong_evidence_key_leaves_delivery_pending_without_sending(caplog):
+    now = datetime(2026, 12, 25, 10, 0, tzinfo=timezone.utc)
+    incident_id = add_incident(now)
+    ciphertext = Fernet(Fernet.generate_key()).encrypt(b'synthetic evidence').decode('ascii')
+    with SessionLocal.begin() as db:
+        db.get(IncidentModel, incident_id).encrypted_draft = ciphertext
+    config = settings()
+    config.security_incident_share_blocked_output = True
+    config.security_incident_evidence_key = SecretStr(Fernet.generate_key().decode('ascii'))
+
+    def reject_request(request: httpx.Request) -> httpx.Response:
+        raise AssertionError('Unable to decrypt must not send a request')
+
+    asyncio.run(incident_dispatch.dispatch_once(
+        settings=config, now=now, transport=httpx.MockTransport(reject_request),
+    ))
+    row = get_incident(incident_id)
+    assert not row.ai_done_at and not row.human_done_at
+    assert row.encrypted_draft == ciphertext
+    assert ciphertext not in caplog.text
 
 
 @pytest.mark.parametrize("content", [
