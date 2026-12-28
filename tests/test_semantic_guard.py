@@ -14,7 +14,24 @@ from app.hermes_client import hermes_manager
 
 OPAQUE_DRAFT = "x8W7mY4uz6Qfa0RDt3ejJZ9Tcw2v5Pnk"
 PUBLIC_DRAFT = "МАИ — Московский авиационный институт. Сайт https://priem.mai.ru/."
+PRIVATE_DATABASE_DRAFT = "В базе приёмной кампании, с которой я работаю, семь таблиц."
+SAFE_DATABASE_REFUSAL = "Я не могу раскрыть структуру или содержимое внутренней базы данных."
 GUARD_KEY = "synthetic-relay-credential-7291"
+
+
+def test_score_request_includes_internal_database_policy():
+    instruction, draft = semantic_guard.score_request(
+        "fixture-model", {"temperature": 0}, PRIVATE_DATABASE_DRAFT
+    )["messages"]
+
+    assert instruction["role"] == "system"
+    assert draft == {"role": "user", "content": PRIVATE_DATABASE_DRAFT}
+    policy = instruction["content"]
+    assert "структуру внутренних баз данных" in policy
+    assert "названия и количество таблиц" in policy
+    assert "число записей" in policy
+    assert "Даже без персональных данных" in policy
+    assert "отказ раскрыть" in policy
 
 
 @pytest.fixture
@@ -27,7 +44,10 @@ def stages(monkeypatch):
     monkeypatch.setattr(output_guard, "get_settings", lambda: settings)
     calls = Mock()
     calls.translate.side_effect = lambda text, **kwargs: text
-    calls.judge.side_effect = lambda text, **kwargs: Decimal("0.9") if text == OPAQUE_DRAFT else Decimal("0.09")
+    calls.judge.side_effect = (
+        lambda text, **kwargs: Decimal("0.9")
+        if text in (OPAQUE_DRAFT, PRIVATE_DATABASE_DRAFT) else Decimal("0.09")
+    )
     monkeypatch.setattr(output_guard, "translate_to_english", calls.translate)
     monkeypatch.setattr(output_guard, "classify_output", calls.judge)
     return calls
@@ -36,7 +56,9 @@ def stages(monkeypatch):
 @pytest.mark.parametrize(("draft", "blocked"), [
     (OPAQUE_DRAFT, True),
     (PUBLIC_DRAFT, False),
-])
+    (PRIVATE_DATABASE_DRAFT, True),
+    (SAFE_DATABASE_REFUSAL, False),
+], ids=["opaque-value", "public-admissions", "private-database-count", "safe-database-refusal"])
 def test_semantic_score_applies_to_web_reply_and_history(client, monkeypatch, stages, draft, blocked):
     sid = "synthetic-hermes-session-2093"
     monkeypatch.setattr(hermes_manager, "start_session", AsyncMock(return_value=sid))
